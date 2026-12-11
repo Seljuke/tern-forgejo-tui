@@ -1,0 +1,15 @@
+schema = 1
+id = "tern-forgejo-tui"
+name = "Forgejo"
+version = "0.1.0"
+description = "Browse, review, and manage Forgejo pull requests, Actions runs, and issues in a native Tern pane over the host's network."
+icon = "merge"
+host = "plugin/host.luau"
+window = "plugin/window.luau"
+styles = ["plugin/styles.css"]
+
+[[blocks]]
+id = "forgejo"
+title = "Forgejo"
+icon = "merge"
+palette = true

@@ -1,0 +1,31 @@
+/* Scoped styles for tern-forgejo-tui (Forgejo native pane). */
+
+[data-surface='plugin.tern-forgejo-tui.forgejo'] [data-role='forgejo.changes-split'] {
+	min-height: calc(18 * var(--sf-lh));
+}
+
+[data-surface='plugin.tern-forgejo-tui.forgejo'] [data-role='forgejo.inline-thread'] {
+	margin-left: 12px;
+	border-left: 2px solid var(--l2);
+	padding-left: 10px;
+}
+
+[data-surface='plugin.tern-forgejo-tui.forgejo'] [data-role='forgejo.inline-thread'][data-tone='warning'] {
+	border-left-color: var(--warn);
+}
+
+[data-surface='plugin.tern-forgejo-tui.forgejo'] [data-role='forgejo.inline-thread'][data-tone='success'] {
+	border-left-color: var(--ok);
+}
+
+[data-surface='plugin.tern-forgejo-tui.forgejo'] [data-role='forgejo.system-note'] {
+	color: var(--t3);
+	padding: 2px 6px;
+}
+
+[data-surface='plugin.tern-forgejo-tui.forgejo'] [data-role='forgejo.section-notice'] {
+	color: var(--t3);
+	padding: 4px 8px;
+	background: var(--card);
+	border-radius: 6px;
+}
