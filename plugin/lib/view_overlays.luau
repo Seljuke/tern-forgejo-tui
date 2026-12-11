@@ -679,6 +679,9 @@ local function render_settings_overlay(ui: any, state: any, ov: any): any
 			})
 		)
 	else
+		local cfg_hint = if tern.runtime.os == "windows"
+			then "%APPDATA%\\tern-forgejo-tui\\hosts.json"
+			else "~/.config/tern-forgejo-tui/hosts.json"
 		table.insert(
 			children,
 			ui.node("empty", {
@@ -687,7 +690,7 @@ local function render_settings_overlay(ui: any, state: any, ov: any): any
 				frame = true,
 				tone = "warning",
 				title = "No configured Forgejo hosts",
-				text = "Add a host to ~/.config/tern-forgejo-tui/hosts.json or set TERN_FORGEJO_HOST and TERN_FORGEJO_TOKEN.",
+				text = "Add a host to " .. cfg_hint .. " or set TERN_FORGEJO_HOST and TERN_FORGEJO_TOKEN.",
 			})
 		)
 	end

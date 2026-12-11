@@ -66,13 +66,34 @@ local function unquote_yaml(s: string): string
 	return t
 end
 
+local function strip_trailing_sep(s: string): string
+	return (string.gsub(s, "[/\\]+$", ""))
+end
+
+local function user_home(): string
+	local h = trim(tern.getenv("HOME"))
+	if h ~= "" then
+		return strip_trailing_sep(h)
+	end
+	local up = trim(tern.getenv("USERPROFILE"))
+	if up ~= "" then
+		return strip_trailing_sep(up)
+	end
+	local hd = trim(tern.getenv("HOMEDRIVE"))
+	local hp = trim(tern.getenv("HOMEPATH"))
+	if hd ~= "" and hp ~= "" then
+		return strip_trailing_sep(hd .. hp)
+	end
+	return ""
+end
+
 local function expand_home(path: string): string
 	local p = trim(path)
 	if p == "~" then
-		return trim(tern.getenv("HOME"))
+		return user_home()
 	end
-	if string.sub(p, 1, 2) == "~/" then
-		local home = trim(tern.getenv("HOME"))
+	if string.sub(p, 1, 2) == "~/" or string.sub(p, 1, 2) == "~\\" then
+		local home = user_home()
 		if home ~= "" then
 			return home .. string.sub(p, 2)
 		end
@@ -141,10 +162,14 @@ local function hosts_json_paths(): { string }
 	if explicit ~= "" then
 		table.insert(out, expand_home(explicit))
 	end
-	local xdg = trim(tern.getenv("XDG_CONFIG_HOME"))
-	local home = trim(tern.getenv("HOME"))
+	local xdg = strip_trailing_sep(trim(tern.getenv("XDG_CONFIG_HOME")))
+	local home = user_home()
+	local appdata = strip_trailing_sep(trim(tern.getenv("APPDATA")))
 	if xdg ~= "" then
 		table.insert(out, xdg .. "/tern-forgejo-tui/hosts.json")
+	end
+	if tern.runtime.os == "windows" and appdata ~= "" then
+		table.insert(out, appdata .. "/tern-forgejo-tui/hosts.json")
 	end
 	if home ~= "" then
 		table.insert(out, home .. "/.config/tern-forgejo-tui/hosts.json")
@@ -157,13 +182,16 @@ end
 
 local function tea_config_paths(): { string }
 	local out: { string } = {}
-	local xdg = trim(tern.getenv("XDG_CONFIG_HOME"))
-	local home = trim(tern.getenv("HOME"))
+	local xdg = strip_trailing_sep(trim(tern.getenv("XDG_CONFIG_HOME")))
+	local home = user_home()
+	local appdata = strip_trailing_sep(trim(tern.getenv("APPDATA")))
 	if xdg ~= "" then
 		table.insert(out, xdg .. "/tea/config.yml")
 	end
 	if tern.runtime.os == "macos" and home ~= "" then
 		table.insert(out, home .. "/Library/Application Support/tea/config.yml")
+	elseif tern.runtime.os == "windows" and appdata ~= "" then
+		table.insert(out, appdata .. "/tea/config.yml")
 	end
 	if home ~= "" then
 		table.insert(out, home .. "/.config/tea/config.yml")
@@ -620,10 +648,15 @@ function M.get_profile(raw_host: string?): (TrustedProfile?, string?)
 		end
 	end
 	if profile == nil then
+		local cfg_hint = if tern.runtime.os == "windows"
+			then "%APPDATA%\\tern-forgejo-tui\\hosts.json"
+			else "~/.config/tern-forgejo-tui/hosts.json"
 		return nil,
 			"Host '"
 				.. canon
-				.. "' is not configured for Forgejo. Add it to ~/.config/tern-forgejo-tui/hosts.json or set TERN_FORGEJO_HOST and TERN_FORGEJO_TOKEN."
+				.. "' is not configured for Forgejo. Add it to "
+				.. cfg_hint
+				.. " or set TERN_FORGEJO_HOST and TERN_FORGEJO_TOKEN."
 	end
 	return profile, nil
 end
@@ -918,6 +951,13 @@ function M.resolve_token(host: string, force_refresh: boolean, cb: (TokenInfo?, 
 				"Keychain lookup",
 				nil
 			)
+		elseif tern.runtime.os == "windows" then
+			fail_in_flight(
+				h,
+				"Keychain lookup is not supported on Windows for "
+					.. h
+					.. ". Use token_cmd, token_file, or token_env in hosts.json."
+			)
 		else
 			spawn_linux_secret_tool(h, profile.mode, src.service, src.account, 1)
 		end
@@ -926,6 +966,28 @@ function M.resolve_token(host: string, force_refresh: boolean, cb: (TokenInfo?, 
 
 	-- src.kind == "cmd"
 	spawn_token_argv(h, profile.mode, src.argv, 10000, "token_cmd", nil)
+end
+
+local function handle_git_remote_result(r: any, cb: (url.GitRemote?) -> ())
+	if r.timed_out or r.status ~= 0 then
+		cb(nil)
+		return
+	end
+	local parsed = url.parse_git_remote(r.stdout)
+	if parsed == nil then
+		cb(nil)
+		return
+	end
+	local profile = M.get_profile(parsed.host)
+	if profile == nil then
+		cb(nil)
+		return
+	end
+	if not M.is_repo_allowed(parsed.repo_path) then
+		cb(nil)
+		return
+	end
+	cb({ host = profile.host, repo_path = parsed.repo_path })
 end
 
 local function spawn_git_remote(cwd: string, bin_idx: number, cb: (url.GitRemote?) -> ())
@@ -943,25 +1005,7 @@ local function spawn_git_remote(cwd: string, bin_idx: number, cb: (url.GitRemote
 				env = { GIT_TERMINAL_PROMPT = "0" },
 			},
 			function(r)
-				if r.timed_out or r.status ~= 0 then
-					cb(nil)
-					return
-				end
-				local parsed = url.parse_git_remote(r.stdout)
-				if parsed == nil then
-					cb(nil)
-					return
-				end
-				local profile = M.get_profile(parsed.host)
-				if profile == nil then
-					cb(nil)
-					return
-				end
-				if not M.is_repo_allowed(parsed.repo_path) then
-					cb(nil)
-					return
-				end
-				cb({ host = profile.host, repo_path = parsed.repo_path })
+				handle_git_remote_result(r, cb)
 			end
 		)
 	end)
@@ -970,10 +1014,32 @@ local function spawn_git_remote(cwd: string, bin_idx: number, cb: (url.GitRemote
 	end
 end
 
+local function spawn_wsl_git_remote(cwd: string, cb: (url.GitRemote?) -> ())
+	local ok = pcall(function()
+		tern.process.run(
+			{ "wsl.exe", "--", "env", "GIT_TERMINAL_PROMPT=0", "git", "-C", cwd, "remote", "get-url", "origin" },
+			{
+				cwd = tern.plugin.data,
+				timeout_ms = 3000,
+			},
+			function(r)
+				handle_git_remote_result(r, cb)
+			end
+		)
+	end)
+	if not ok then
+		cb(nil)
+	end
+end
+
 function M.detect_cwd_repo(cwd: string?, cb: (url.GitRemote?) -> ())
 	ensure_profiles()
 	if type(cwd) ~= "string" or cwd == "" then
 		cb(nil)
+		return
+	end
+	if tern.runtime.os == "windows" and string.sub(cwd, 1, 1) == "/" then
+		spawn_wsl_git_remote(cwd, cb)
 		return
 	end
 	spawn_git_remote(cwd, 1, cb)

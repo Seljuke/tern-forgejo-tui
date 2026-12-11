@@ -13,8 +13,11 @@ local view_overlays = require("./lib/view_overlays")
 
 local BROWSER_BYPASS_SUFFIX = "#tern-forgejo-browser"
 local SEARCH_DEBOUNCE_MS = 250
+local HOSTS_CONFIG_HINT = if tern.runtime.os == "windows"
+	then "%APPDATA%\\tern-forgejo-tui\\hosts.json"
+	else "~/.config/tern-forgejo-tui/hosts.json"
 local NO_HOST_MSG =
-	"No configured Forgejo host found. Add a host to ~/.config/tern-forgejo-tui/hosts.json or set TERN_FORGEJO_HOST and TERN_FORGEJO_TOKEN."
+	"No configured Forgejo host found. Add a host to " .. HOSTS_CONFIG_HINT .. " or set TERN_FORGEJO_HOST and TERN_FORGEJO_TOKEN."
 
 type RunningEntry = {
 	state: any,

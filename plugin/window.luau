@@ -81,18 +81,35 @@ local function load_configured_hosts(): { [string]: string }
 	end
 
 	-- 2) Plugin hosts.json (content-cached, read lazily on link click only)
-	local home = trim(tern.getenv("HOME"))
-	local xdg = trim(tern.getenv("XDG_CONFIG_HOME"))
+	local function strip_sep(s: string): string
+		return (string.gsub(s, "[/\\]+$", ""))
+	end
+	local home = strip_sep(trim(tern.getenv("HOME")))
+	if home == "" then
+		home = strip_sep(trim(tern.getenv("USERPROFILE")))
+	end
+	if home == "" then
+		local hd = trim(tern.getenv("HOMEDRIVE"))
+		local hp = trim(tern.getenv("HOMEPATH"))
+		if hd ~= "" and hp ~= "" then
+			home = strip_sep(hd .. hp)
+		end
+	end
+	local xdg = strip_sep(trim(tern.getenv("XDG_CONFIG_HOME")))
+	local appdata = strip_sep(trim(tern.getenv("APPDATA")))
 	local json_candidates: { string } = {}
 	local explicit = trim(tern.getenv("TERN_FORGEJO_CONFIG"))
 	if explicit ~= "" then
-		if string.sub(explicit, 1, 2) == "~/" and home ~= "" then
+		if (string.sub(explicit, 1, 2) == "~/" or string.sub(explicit, 1, 2) == "~\\") and home ~= "" then
 			explicit = home .. string.sub(explicit, 2)
 		end
 		table.insert(json_candidates, explicit)
 	end
 	if xdg ~= "" then
 		table.insert(json_candidates, xdg .. "/tern-forgejo-tui/hosts.json")
+	end
+	if tern.runtime.os == "windows" and appdata ~= "" then
+		table.insert(json_candidates, appdata .. "/tern-forgejo-tui/hosts.json")
 	end
 	if home ~= "" then
 		table.insert(json_candidates, home .. "/.config/tern-forgejo-tui/hosts.json")
@@ -148,6 +165,8 @@ local function load_configured_hosts(): { [string]: string }
 	end
 	if tern.runtime.os == "macos" and home ~= "" then
 		table.insert(tea_candidates, home .. "/Library/Application Support/tea/config.yml")
+	elseif tern.runtime.os == "windows" and appdata ~= "" then
+		table.insert(tea_candidates, appdata .. "/tea/config.yml")
 	end
 	if home ~= "" then
 		table.insert(tea_candidates, home .. "/.config/tea/config.yml")
@@ -221,7 +240,7 @@ tern.command({
 	title = "Forgejo: Open",
 	icon = "merge",
 	group = "Forgejo",
-	keys = { "alt+shift+cmd+f" },
+	keys = if tern.runtime.os == "macos" then { "alt+shift+cmd+f" } else { "ctrl+alt+shift+f" },
 	run = function(cx)
 		local focused = cx.session:focused()
 		local active_tab = if focused ~= nil then cx.session:tab_of(focused) else nil

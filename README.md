@@ -23,7 +23,7 @@ Configure one or more trusted HTTPS Forgejo hosts using any of the supported sou
 
 ### 1. Host registry config (recommended for multiple hosts / Keychain / commands)
 
-Create `~/.config/tern-forgejo-tui/hosts.json` (or set `TERN_FORGEJO_CONFIG` to a custom path):
+Create `~/.config/tern-forgejo-tui/hosts.json` on macOS/Linux, or `%APPDATA%\tern-forgejo-tui\hosts.json` / `%USERPROFILE%\.config\tern-forgejo-tui\hosts.json` on Windows (or set `TERN_FORGEJO_CONFIG` to a custom path):
 
 ```json
 {
@@ -46,7 +46,7 @@ Create `~/.config/tern-forgejo-tui/hosts.json` (or set `TERN_FORGEJO_CONFIG` to 
 
 Supported per-host token sources (highest precedence first; inline plaintext `"token"` keys are ignored):
 - `token_cmd`: argv array executed directly without a shell (e.g. `["security", "find-generic-password", "-s", "tern-forgejo-tui", "-a", "forgejo.example.com", "-w"]`).
-- `keychain`: `{ "service": "...", "account": "..." }` (uses `/usr/bin/security` on macOS, `secret-tool` on Linux).
+- `keychain`: `{ "service": "...", "account": "..." }` (uses `/usr/bin/security` on macOS, `secret-tool` on Linux; on Windows use `token_cmd`, `token_file`, or `token_env`).
 - `token_file`: path to a single-line token file (supports `~/`).
 - `token_env`: environment variable name containing the token.
 
@@ -63,7 +63,14 @@ Optional: `TERN_FORGEJO_SUBFOLDER`, `TERN_FORGEJO_AUTH_SCHEME` (`token` | `Beare
 
 ### 3. Optional read-only `tea` CLI discovery
 
-If no `hosts.json` or env profile covers a host, the plugin automatically discovers HTTPS logins from `$XDG_CONFIG_HOME/tea/config.yml`, `~/Library/Application Support/tea/config.yml`, `~/.config/tea/config.yml`, or `~/.tea/tea.yml` and reads tokens on demand in host memory.
+If no `hosts.json` or env profile covers a host, the plugin automatically discovers HTTPS logins from `$XDG_CONFIG_HOME/tea/config.yml`, `~/Library/Application Support/tea/config.yml` (macOS), `%APPDATA%\tea\config.yml` (Windows), `~/.config/tea/config.yml`, or `~/.tea/tea.yml` and reads tokens on demand in host memory.
+
+### Windows with WSL shell
+
+When running native Windows Tern with `shell` set to WSL, the Tern host daemon still runs on Windows, so it reads Windows config files and Windows environment variables rather than WSL's `~/.config` or WSL shell variables. You can either:
+
+- Put `hosts.json` in `%APPDATA%\tern-forgejo-tui\hosts.json` (or `%USERPROFILE%\.config\tern-forgejo-tui\hosts.json`) with a Windows `token_env`/`token_file`, or pull a WSL token file via `"token_cmd": ["wsl.exe", "-e", "cat", "/home/<user>/.config/tern-forgejo-tui/token"]` (POSIX `/...` pane CWDs auto-detect Git remotes via `wsl.exe -- git`).
+- Or run `tern remote serve` inside WSL and connect Tern to it so the host daemon runs directly inside WSL.
 
 ## Installation
 
@@ -90,18 +97,18 @@ tern plugin list
 Expected status:
 
 ```text
-tern-forgejo-tui 0.1.0 Forgejo — 1 blocks, 0 lenses, window  ready
+tern-forgejo-tui 0.1.1 Forgejo — 1 blocks, 0 lenses, window  ready
 ```
 
 ### Remote Tern sessions
 
 - **Host only:** Installing on the remote host exposes **"New Forgejo block"** in Command Palette for tabs connected to that host, running all Forgejo API traffic over the remote host's network.
-- **Host + local window:** Installing on your local Tern machine as well enables the `Alt+Shift+Cmd+F` shortcut and clickable Forgejo link routing in your local window (links clicked in a remote tab still open the block on that remote host).
+- **Host + local window:** Installing on your local Tern machine as well enables the `Alt+Shift+Cmd+F` (macOS) / `Ctrl+Alt+Shift+F` (Windows/Linux) shortcut and clickable Forgejo link routing in your local window (links clicked in a remote tab still open the block on that remote host).
 
 ## Usage
 
 - Open via Command Palette: **Forgejo: Open** or **New Forgejo block**
-- Default shortcut: `Alt+Shift+Cmd+F` (keeps `Alt+Shift+Cmd+G` free for `tern-glab-tui`)
+- Default shortcut: `Alt+Shift+Cmd+F` on macOS, `Ctrl+Alt+Shift+F` on Windows/Linux (keeps `Alt+Shift+Cmd+G` free for `tern-glab-tui`)
 - `Cmd+Click` (macOS) or `Ctrl+Click` (Linux/Windows) any configured Forgejo PR, Issue, Action Run, or Job link (`Shift+Click` opens in browser).
 
 ### Keyboard Shortcuts
