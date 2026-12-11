@@ -73,6 +73,12 @@ If no `hosts.json` or env profile covers a host, the plugin automatically discov
 tern plugin install github.com/Seljuke/tern-forgejo-tui
 ```
 
+You can also paste `github.com/Seljuke/tern-forgejo-tui` into **Settings › Plugins › Install…**. To update later:
+
+```sh
+tern plugin install github.com/Seljuke/tern-forgejo-tui --force
+```
+
 ### Local development link
 
 ```sh
@@ -86,6 +92,11 @@ Expected status:
 ```text
 tern-forgejo-tui 0.1.0 Forgejo — 1 blocks, 0 lenses, window  ready
 ```
+
+### Remote Tern sessions
+
+- **Host only:** Installing on the remote host exposes **"New Forgejo block"** in Command Palette for tabs connected to that host, running all Forgejo API traffic over the remote host's network.
+- **Host + local window:** Installing on your local Tern machine as well enables the `Alt+Shift+Cmd+F` shortcut and clickable Forgejo link routing in your local window (links clicked in a remote tab still open the block on that remote host).
 
 ## Usage
 
