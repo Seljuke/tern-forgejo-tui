@@ -2,6 +2,19 @@
 
 A native [Tern](https://stencil.so/tern) (`0.9.51+`) plugin for browsing, reviewing, and managing Forgejo Pull Requests, Forgejo Actions runs/jobs/logs, and Issues across self-hosted Forgejo instances and public hosts (`codeberg.org`) with mouse and keyboard controls.
 
+![Forgejo pull request in Tern with a side-by-side diff and an inline review comment](screenshots/pull-request-diff.png)
+
+<details>
+<summary>More screenshots: pull requests and Forgejo Actions</summary>
+
+![Open pull requests with filters, authors, and branches](screenshots/pull-requests.png)
+
+![Forgejo Actions run with a staging deployment in progress and a smoke test waiting for it](screenshots/actions-run.png)
+
+All screenshots use the local mock Forgejo server from the [end-to-end tests](#development--testing).
+
+</details>
+
 ## Features
 
 - **Native Tern UI (`font = "sans"`):** Full-pane drilldown from Pull Requests, Actions, and Issues lists into rich native detail screens without an embedded browser or external TUI binary.
