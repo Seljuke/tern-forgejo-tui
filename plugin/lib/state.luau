@@ -677,6 +677,7 @@ function M.new_state(pane: number, cwd: string?, host: string?, prefs: { [string
 		overlay = nil,
 
 		kv_recents = {},
+		recorded_recent = nil,
 	}
 end
 

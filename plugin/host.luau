@@ -143,13 +143,19 @@ local function load_kv_recents(): { any }
 	return {}
 end
 
-local function record_kv_recent(host: string?, kind: string, path: string?)
+local function record_kv_recent(state: any, host: string?, kind: string, path: string?)
 	if auth.pin_repo() ~= nil or type(host) ~= "string" or type(path) ~= "string" or path == "" then
 		return
 	end
 	if kind ~= "project" and kind ~= "org" then
 		return
 	end
+	-- Every refresh reports its repository again: only a move to another one is news.
+	local key = host .. " " .. kind .. " " .. path
+	if state.recorded_recent == key then
+		return
+	end
+	state.recorded_recent = key
 	local list = load_kv_recents()
 	local out = { { host = host, kind = kind, path = path } }
 	for _, item in list do
@@ -160,7 +166,11 @@ local function record_kv_recent(host: string?, kind: string, path: string?)
 			end
 		end
 	end
-	pcall(tern.kv.set, "recent_contexts", tern.json.array(out))
+	state.kv_recents = out
+	local first = list[1]
+	if first == nil or first.host ~= host or first.kind ~= kind or first.path ~= path then
+		pcall(tern.kv.set, "recent_contexts", tern.json.array(out))
+	end
 end
 
 local function apply_focus(cx: any, target: string | false)
@@ -459,9 +469,9 @@ fetch_list = function(state: any, cx: any)
 			end
 
 			if state.context.kind == "project" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "project", state.context.path)
+				record_kv_recent(state, profile.host, "project", state.context.path)
 			elseif state.context.kind == "org" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "org", state.context.path)
+				record_kv_recent(state, profile.host, "org", state.context.path)
 			end
 			cx:render()
 		end
@@ -515,7 +525,7 @@ fetch_section = function(state: any, cx: any, section: string)
 			d.pr.status = "ok"
 			d.pr.data = data
 			d.pr.error = nil
-			record_kv_recent(profile.host, "project", repo_path)
+			record_kv_recent(state, profile.host, "project", repo_path)
 			fetch_repo_meta(state, cx, repo_path)
 			if type(data.head_sha) == "string" and data.head_sha ~= "" then
 				fetch_section(state, cx, "commit_status")
@@ -833,7 +843,7 @@ fetch_repo_actions = function(state: any, cx: any)
 			if not found then
 				ra.selected_id = if #ra.items > 0 then ra.items[1].id else nil
 			end
-			record_kv_recent(profile.host, "project", repo_path)
+			record_kv_recent(state, profile.host, "project", repo_path)
 			cx:render()
 		end
 	)
@@ -883,7 +893,7 @@ fetch_action_section = function(state: any, cx: any, section: string)
 			ad.run.status = "ok"
 			ad.run.data = data
 			ad.run.error = nil
-			record_kv_recent(profile.host, "project", ad.repo_path)
+			record_kv_recent(state, profile.host, "project", ad.repo_path)
 			cx:render()
 		end)
 	elseif section == "jobs" then
@@ -1040,9 +1050,9 @@ fetch_issues = function(state: any, cx: any)
 				iss.selected_key = if #iss.items > 0 then state_mod.issue_key(iss.items[1]) else nil
 			end
 			if state.context.kind == "project" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "project", state.context.path)
+				record_kv_recent(state, profile.host, "project", state.context.path)
 			elseif state.context.kind == "org" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "org", state.context.path)
+				record_kv_recent(state, profile.host, "org", state.context.path)
 			end
 			cx:render()
 		end
@@ -1093,7 +1103,7 @@ fetch_issue_section = function(state: any, cx: any, section: string)
 			idet.issue.status = "ok"
 			idet.issue.data = data
 			idet.issue.error = nil
-			record_kv_recent(profile.host, "project", idet.repo_path)
+			record_kv_recent(state, profile.host, "project", idet.repo_path)
 			cx:render()
 		end)
 	elseif section == "timeline" then
