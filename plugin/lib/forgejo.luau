@@ -38,12 +38,7 @@ local version_cache: { [string]: ServerVersion } = {}
 local gitea_status_names: { [string]: boolean } = {} -- hosts that only took Gitea's Actions status filters
 local repo_cache: { [string]: any } = {}
 
-local function trim(s: string?): string
-	if type(s) ~= "string" then
-		return ""
-	end
-	return string.match(s, "^%s*(.-)%s*$") or ""
-end
+local trim = url.trim
 
 local function non_empty(a: any, b: string): string
 	if type(a) == "string" and trim(a) ~= "" then

@@ -396,6 +396,34 @@ class MockState:
             ],
         }
 
+        # Every way to ask for a picture that a line-by-line search for whole images misses.
+        issue10_body = "\n\n".join(
+            [
+                f"![a[b]c]({origin}/nested.png)",
+                f"![two\nlines]({origin}/multiline.png)",
+                f'<img\nsrc="{origin}/split.png">',
+                f"![logo]\n\n[logo]: {origin}/reference.png",
+                f"!<a href=\"{origin}/joined.png\">x</a>",
+                f"- item\n  ```\n![after a list]({origin}/list.png)",
+                f"<div>\n```\n<img src=\"{origin}/html.png\">\n```\n</div>",
+                f"[a](b`c) ![span]({origin}/span.png) `",
+                f"~~~\r~~~\r![carriage return]({origin}/cr.png)",
+            ]
+        )
+        issue10_code = "\n".join(
+            [
+                "Inline `![span](as-written.png)` and:",
+                "",
+                "````md",
+                "```",
+                "![block](as-written.png)",
+                "```",
+                "````",
+                "",
+                f"![after]({origin}/fence.png)",
+            ]
+        )
+
         self.timelines = {
             ("alice/demo-repo", 101): [
                 {
@@ -421,6 +449,19 @@ class MockState:
                     "user": self.user_reviewer,
                     "created_at": "2026-04-15T11:43:00Z",
                 },
+            ],
+            ("alice/demo-repo", 10): [
+                {"id": 4201 + i, "type": kind, "body": body, "user": self.user_reviewer, "created_at": "2026-04-13T09:00:00Z"}
+                for i, (kind, body) in enumerate(
+                    [
+                        ("comment", issue10_code),
+                        ("review", "![](" + " " * 20000 + "unclosed"),
+                        ("comment", "<a " * 20000 + "![" * 20000),
+                        ("commit_ref", "<li>" * 20000 + "[" * 20000),
+                        ("commit_ref", f"~~~\n![note]({origin}/note.png)\n~~~"),
+                        ("comment", "End of the hostile comments"),
+                    ]
+                )
             ],
             ("alice/demo-repo", 11): [
                 {
@@ -614,6 +655,21 @@ class MockState:
 
         self.issues = {
             "alice/demo-repo": {
+                10: {
+                    "id": 7010,
+                    "number": 10,
+                    "title": "Hostile Markdown",
+                    "body": issue10_body,
+                    "state": "open",
+                    "user": self.user_reviewer,
+                    "assignees": [],
+                    "labels": [],
+                    "comments": 4,
+                    "created_at": "2026-04-12T08:00:00Z",
+                    "updated_at": "2026-04-13T09:05:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/issues/10",
+                    "repository": {"full_name": "alice/demo-repo"},
+                },
                 11: {
                     "id": 7011,
                     "number": 11,

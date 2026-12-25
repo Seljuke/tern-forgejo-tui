@@ -1,0 +1,20 @@
+# Bodies written by anyone neither load a picture nor stall the view, and code stays as written.
+# stats: .image_leak_hits == 0
+size 1280 2400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+key Tab
+key Tab
+plugins expect "Hostile Markdown"
+dblclick "[data-key='alice/demo-repo#10']"
+plugins expect "End of the hostile comments"
+plugins expect "Inline `![span](as-written.png)` and:"
+plugins expect "![block](as-written.png)"
+plugins expect "[image: after]("
+key s
+plugins expect "@reviewer1 ~~~"
+key s
+wait 500
+shot hostile

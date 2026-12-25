@@ -368,9 +368,15 @@ function M.parse_link_header(header_val: string?): LinkPages
 	return out
 end
 
-local function trim(s: string): string
-	return (string.match(s, "^%s*(.-)%s*$") or "")
+-- Not "^%s*(.-)%s*$": that rescans every run of inner spaces, so its time grows with their square.
+function M.trim(s: string?): string
+	if type(s) ~= "string" then
+		return ""
+	end
+	local first = string.find(s, "%S")
+	return if first ~= nil then (string.match(s, ".*%S", first) or "") else ""
 end
+local trim = M.trim
 
 local function extract_html_attr(attrs: string, name_pat: string): string?
 	return string.match(attrs, name_pat .. '%s*=%s*"([^"]*)"')
@@ -378,144 +384,246 @@ local function extract_html_attr(attrs: string, name_pat: string): string?
 		or string.match(attrs, name_pat .. "%s*=%s*([^%s\"'>]+)")
 end
 
-local function extract_md_dest(dest: string): string
-	local d = trim(dest)
-	if string.sub(d, 1, 1) == "<" then
-		local inner = string.match(d, "^<([^>]+)>")
-		if inner ~= nil then
-			return inner
-		end
+local function md_link(label: string, dest: string): string
+	if string.find(dest, "^[^<].*[%s()]") ~= nil then
+		dest = "<" .. dest .. ">"
 	end
-	return string.match(d, "^([^%s]+)") or d
+	return "[" .. label .. "](" .. dest .. ")"
 end
 
-local function rewrite_line_images(line: string): string
-	local out = line
+local function image_label(alt: string): string
+	return if alt ~= "" then ("image: " .. alt) else "image"
+end
 
-	local h_lvl, h_inner = string.match(out, "^%s*<[Hh]([1-6])[^>]*>(.*)</[Hh]%1>%s*$")
-	if h_lvl ~= nil and h_inner ~= nil then
-		local lvl = tonumber(h_lvl) or 3
-		out = string.rep("#", math.clamp(lvl, 1, 6)) .. " " .. trim(h_inner)
+-- The helpers below read one construct at `p` and return its replacement and the position after it, or nil.
+-- Each looks no further than the next bracket of its kind, which keeps the whole scan linear.
+
+-- ![alt](url "title") -> [image: alt](url), ![alt][ref] -> [image: alt][ref], [![alt](img)](href) -> [alt](href).
+local function rewrite_md_image(s: string, p: number): (string?, number)
+	local close = string.find(s, "[%[%]]", p + 2)
+	if close == nil or string.sub(s, close, close) ~= "]" then
+		return nil, p
 	end
+	local alt = trim(string.sub(s, p + 2, close - 1))
+	if string.find(s, "^%[[^%]]", close + 1) ~= nil then
+		return "[" .. image_label(alt) .. "]", close + 1
+	elseif string.sub(s, close + 1, close + 1) ~= "(" then
+		return nil, p
+	end
+	local paren = string.find(s, "[()]", close + 2)
+	if paren == nil or string.sub(s, paren, paren) ~= ")" then
+		return nil, p
+	end
+	if string.sub(s, p - 1, p - 1) == "[" and string.sub(s, paren + 1, paren + 2) == "](" then
+		return if alt ~= "" then alt else "image", paren + 1
+	end
+	local dest = trim(string.sub(s, close + 2, paren - 1))
+	dest = string.match(dest, "^<[^<>]*>") or string.match(dest, "^%S+") or ""
+	return if dest ~= "" then md_link(image_label(alt), dest) else ("[" .. image_label(alt) .. "]"), paren + 1
+end
 
-	-- 1) Rewrite Markdown linked images: [![alt](img)](href) -> [alt](href).
-	out = string.gsub(
-		out,
-		"%[%s*!%[([^%]]*)%]%(%s*[^%)]-%s*%)%s*%]%(%s*([^%)]-)%s*%)",
-		function(alt: string, href_raw: string): string
-			local clean_alt = trim(alt)
-			local href = extract_md_dest(href_raw)
-			local label = if clean_alt ~= "" then clean_alt else "image"
-			if href ~= "" then
-				return "[" .. label .. "](" .. href .. ")"
+local function read_html_img(s: string, p: number): (string?, string, number)
+	if string.find(s, "^<[Ii][Mm][Gg]%s", p) == nil then
+		return nil, "", p
+	end
+	local close = string.find(s, "[<>]", p + 1)
+	if close == nil or string.sub(s, close, close) ~= ">" then
+		return nil, "", p
+	end
+	local attrs = string.sub(s, p + 4, close - 1)
+	return extract_html_attr(attrs, "[Ss][Rr][Cc]"), trim(extract_html_attr(attrs, "[Aa][Ll][Tt]") or ""), close + 1
+end
+
+-- <img src alt> -> [image: alt](src), <a href><img></a> -> [alt](href), <a href>text</a> -> [text](href).
+local function rewrite_html(s: string, p: number): (string?, number)
+	local src, alt, after = read_html_img(s, p)
+	if src ~= nil then
+		return if src ~= "" then md_link(image_label(alt), src) else nil, after
+	elseif string.find(s, "^<[Aa]%s", p) == nil then
+		return nil, p
+	end
+	local close = string.find(s, "[<>]", p + 1)
+	if close == nil or string.sub(s, close, close) ~= ">" then
+		return nil, p
+	end
+	local href = extract_html_attr(string.sub(s, p + 2, close - 1), "[Hh][Rr][Ee][Ff]") or ""
+	local label: string
+	local child = string.find(s, "%S", close + 1)
+	if child ~= nil then
+		src, alt, after = read_html_img(s, child)
+	end
+	if src ~= nil then
+		label = if alt ~= "" then alt else "image"
+		href = if href ~= "" then href else src
+		after = string.find(s, "%S", after) or after
+	else
+		after = string.find(s, "<", close + 1, true) or #s + 1
+		label = trim(string.sub(s, close + 1, after - 1))
+	end
+	if label == "" or href == "" or string.find(s, "^</[Aa]>", after) == nil then
+		return nil, p
+	end
+	return md_link(label, href), after + 4
+end
+
+local function rewrite_images(s: string): string
+	local out: { string } = {}
+	local copied = 1
+	local scan = 1
+	while true do
+		local p = string.find(s, "[!<]", scan)
+		if p == nil then
+			break
+		end
+		local text: string? = nil
+		local after = p
+		if string.sub(s, p, p) == "<" then
+			text, after = rewrite_html(s, p)
+			if text ~= nil and string.find(s, "^%w", after) ~= nil then
+				text ..= " "
 			end
-			return "[" .. label .. "]"
+		elseif string.sub(s, p + 1, p + 1) == "[" then
+			text, after = rewrite_md_image(s, p)
 		end
-	)
-
-	-- 2) Rewrite HTML linked images: <a href="..."><img ...></a> -> [alt](href).
-	out = string.gsub(
-		out,
-		"<[Aa]%s+([^>]-)>%s*<[Ii][Mm][Gg]%s+([^>]-)/?>%s*</[Aa]>",
-		function(a_attrs: string, img_attrs: string): string
-			local href = extract_html_attr(a_attrs, "[Hh][Rr][Ee][Ff]")
-			local src = extract_html_attr(img_attrs, "[Ss][Rr][Cc]")
-			local alt = extract_html_attr(img_attrs, "[Aa][Ll][Tt]") or ""
-			local clean_alt = trim(alt)
-			local label = if clean_alt ~= "" then clean_alt else "image"
-			local target = if href ~= nil and href ~= "" then href else src
-			if target ~= nil and target ~= "" then
-				return "[" .. label .. "](" .. target .. ")"
-			end
-			return "[" .. label .. "]"
+		if text ~= nil then
+			table.insert(out, string.sub(s, copied, p - 1))
+			table.insert(out, text)
+			copied = after
+			scan = after
+		else
+			scan = p + 1
 		end
-	)
-	out = string.gsub(out, "(%]%([^%)]+%))([%w])", "%1 %2")
+	end
+	if copied == 1 then
+		return s
+	end
+	table.insert(out, string.sub(s, copied))
+	return table.concat(out)
+end
 
-	-- 3) Rewrite simple HTML links: <a href="...">text</a> -> [text](href).
-	out = string.gsub(
-		out,
-		"<[Aa]%s+([^>]-)>([^<]+)</[Aa]>",
-		function(a_attrs: string, text: string): string
-			local href = extract_html_attr(a_attrs, "[Hh][Rr][Ee][Ff]")
-			local clean_text = trim(text)
-			if href ~= nil and href ~= "" and clean_text ~= "" then
-				return "[" .. clean_text .. "](" .. href .. ")"
-			end
-			return text
-		end
-	)
-
-	-- 4) Rewrite bare inline Markdown images: ![alt](url) or ![alt](<url> "title").
-	out = string.gsub(out, "!%[([^%]]*)%]%(%s*(.-)%s*%)", function(alt: string, dest: string): string
-		local clean_alt = trim(alt)
-		local url_part = extract_md_dest(dest)
-		local label = if clean_alt ~= "" then ("image: " .. clean_alt) else "image"
-		if url_part ~= "" then
-			return "[" .. label .. "](" .. url_part .. ")"
-		end
-		return "[" .. label .. "]"
-	end)
-
-	-- 5) Rewrite reference-style Markdown images: ![alt][ref] -> [image: alt][ref].
-	out = string.gsub(out, "!%[([^%]]*)%]%[([^%]]*)%]", function(alt: string, ref: string): string
-		local clean_alt = trim(alt)
-		local label = if clean_alt ~= "" then ("image: " .. clean_alt) else "image"
-		return "[" .. label .. "][" .. ref .. "]"
-	end)
-
-	-- 6) Rewrite bare HTML <img ...> tags case-insensitively.
-	out = string.gsub(out, "<[Ii][Mm][Gg]%s+([^>]-)/?>", function(attrs: string): string
-		local src = extract_html_attr(attrs, "[Ss][Rr][Cc]")
-		local alt = extract_html_attr(attrs, "[Aa][Ll][Tt]") or ""
-		local clean_alt = trim(alt)
-		local label = if clean_alt ~= "" then ("image: " .. clean_alt) else "image"
-		if src ~= nil and src ~= "" then
-			return "[" .. label .. "](" .. src .. ")"
-		end
-		return "[" .. label .. "]"
-	end)
-
+-- A zero-width space inside "![" or "<img" leaves the text looking as written, but no longer an image.
+local function break_images(s: string): string
+	local out = string.gsub(s, "!%[", "!\u{200B}[")
+	out = string.gsub(out, "<([Ii][Mm][Gg])", "<\u{200B}%1")
 	return out
 end
 
+-- Rewrites images as links and breaks every image opener left, so that no text makes Tern load a picture.
+-- Only code that every Markdown reader must see as code stays byte for byte. Where the reading could differ
+-- (code after raw HTML, math or an indented fence, a span after a link or an odd backtick, ...) `sure` is
+-- false and openers inside that code are broken too. Runs in linear time: bodies come from anyone.
 function M.strip_remote_images(md: string?): string
 	if type(md) ~= "string" or md == "" then
 		return ""
 	end
-	local out = {}
-	local in_fence: string? = nil
-	local i = 1
-	local n = #md
-	while i <= n do
-		local nl = string.find(md, "\n", i, true)
-		local line: string
-		if nl ~= nil then
-			line = string.sub(md, i, nl - 1)
-			i = nl + 1
-		else
-			line = string.sub(md, i)
-			i = n + 1
-		end
-		local fence = string.match(line, "^%s*(```+)") or string.match(line, "^%s*(~~~+)")
-		if fence ~= nil then
-			local ch = string.sub(fence, 1, 1)
-			if in_fence == nil then
-				in_fence = ch
-			elseif in_fence == ch then
-				in_fence = nil
+	local text = string.gsub(md, "\r\n?", "\n")
+	if string.find(text, "![", 1, true) == nil and string.find(text, "<[AaHhIi]") == nil then
+		return text
+	end
+	local out: { string } = {}
+	local fence: string? = nil -- the run of ` or ~ that opened the current fence
+	local sure = true -- for the rest of the text
+	local para_sure = true -- for the rest of the paragraph
+
+	local function prose(s: string)
+		if string.find(s, "[\\|$%[<]") ~= nil or string.find(s, "://", 1, true) ~= nil or string.find(s, "www.", 1, true) ~= nil then
+			para_sure = false
+			if string.find(s, "$$", 1, true) ~= nil or string.find(s, "\\[%[%(b]") ~= nil then
+				sure = false
 			end
-			table.insert(out, line)
-		elseif in_fence ~= nil then
-			table.insert(out, line)
-		else
-			table.insert(out, rewrite_line_images(line))
+			for tag in string.gmatch(s, "<([%a!/?]%a*:?)") do
+				if string.sub(tag, -1) ~= ":" then
+					sure = false
+					break
+				end
+			end
+		end
+		table.insert(out, break_images(rewrite_images(s)))
+	end
+
+	local function inline(line: string)
+		if string.find(line, "|", 1, true) ~= nil then
+			para_sure = false
+		end
+		if string.find(line, "```", 1, true) ~= nil or string.find(line, "~~~", 1, true) ~= nil or string.find(line, "^%s*:::") ~= nil then
+			sure = false
+		end
+		local pos = 1
+		while true do
+			local a, b = string.find(line, "`+", pos)
+			if a == nil or b == nil then
+				prose(string.sub(line, pos))
+				return
+			end
+			if a > pos then
+				prose(string.sub(line, pos, a - 1))
+			end
+			local c, d = string.find(line, "`+", b + 1)
+			while c ~= nil and d ~= nil and d - c ~= b - a do
+				c, d = string.find(line, "`+", d + 1)
+			end
+			if d == nil then
+				para_sure = false
+				table.insert(out, break_images(string.sub(line, a)))
+				return
+			end
+			local span = string.sub(line, a, d)
+			table.insert(out, if sure and para_sure then span else break_images(span))
+			pos = d + 1
 		end
 	end
-	if string.sub(md, -1) == "\n" then
-		table.insert(out, "")
+
+	local n = #text
+	local i = 1
+	while i <= n do
+		local nl = string.find(text, "\n", i, true) or n + 1
+		local line = string.sub(text, i, nl - 1)
+		i = nl + 1
+		if fence ~= nil then
+			table.insert(out, if sure then line else break_images(line))
+			local indent, run = string.match(line, "^([%s>]*)([`~]+)%s*$")
+			if
+				run ~= nil
+				and #run >= #fence
+				and string.sub(run, 1, 1) == string.sub(fence, 1, 1)
+				and string.find(run, string.sub(fence, 1, 1) .. "+$") == 1
+				and (not sure or string.find(indent, "^ ? ? ?$") ~= nil)
+			then
+				fence = nil
+				para_sure = true
+			end
+		else
+			local indent, run = string.match(line, "^([%s>]*)(```+)[^`]*$")
+			if run == nil then
+				indent, run = string.match(line, "^([%s>]*)(~~~+)")
+			end
+			if run ~= nil then
+				fence = run
+				sure = sure and indent == ""
+				table.insert(out, break_images(line))
+			elseif string.find(line, "^ ? ? ?\t") ~= nil or string.find(line, "^    ") ~= nil then
+				-- Indented code, or deeper list text: either way it should look as written.
+				if string.find(line, "[`~\\$<:]") ~= nil then
+					sure = false
+				end
+				para_sure = false
+				table.insert(out, break_images(line))
+			else
+				if string.find(line, "%S") == nil then
+					para_sure = true
+				end
+				local level, heading = string.match(line, "^%s*<[Hh]([1-6])[^<>]*>(.*)</[Hh]%1>%s*$")
+				if level ~= nil and heading ~= nil then
+					line = string.rep("#", tonumber(level) or 3) .. " " .. trim(heading)
+				end
+				inline(line)
+			end
+		end
+		if nl <= n then
+			table.insert(out, "\n")
+		end
 	end
-	return table.concat(out, "\n")
+	return table.concat(out)
 end
 
 local function decode_html_entities(s: string): string
@@ -533,40 +641,40 @@ function M.format_system_note(raw: string?, host: string?): (string, boolean)
 		return "", false
 	end
 	local has_html = string.find(raw, "<[A-Za-z/]") ~= nil
-	local has_md = string.find(raw, "%[[^%]]+%]%(") ~= nil
+	local has_md = string.find(raw, "%[[^%[%]]+%]%(") ~= nil
 		or string.find(raw, "`", 1, true) ~= nil
 		or string.find(raw, "\n", 1, true) ~= nil
 
 	local s = string.gsub(raw, "\r\n", "\n")
 	s = string.gsub(s, "\r", "\n")
 	if has_html then
+		-- Each tag on its own: matching a pair with (.-) is quadratic when closing tags are missing.
 		s = string.gsub(s, "<[Bb][Rr]%s*/?>", "\n")
-		s = string.gsub(s, "</?[UuOo][Ll][^>]*>", "\n")
-		s = string.gsub(s, "<[Ll][Ii][^>]*>(.-)</[Ll][Ii]>", function(inner: string): string
-			return "\n- " .. trim(inner)
-		end)
-		s = string.gsub(s, "<[Cc][Oo][Dd][Ee][^>]*>(.-)</[Cc][Oo][Dd][Ee]>", "`%1`")
-		s = string.gsub(s, "<[Ss][Tt][Rr][Oo][Nn][Gg][^>]*>(.-)</[Ss][Tt][Rr][Oo][Nn][Gg]>", "**%1**")
-		s = string.gsub(s, "<[Bb]>(.-)</[Bb]>", "**%1**")
-		s = string.gsub(s, "<[Ee][Mm][^>]*>(.-)</[Ee][Mm]>", "*%1*")
-		s = string.gsub(s, "<[Ii]>(.-)</[Ii]>", "*%1*")
-		s = string.gsub(s, "<[Pp][^>]*>(.-)</[Pp]>", "\n%1\n")
+		s = string.gsub(s, "</?[UuOo][Ll]%f[%s>][^<>]*>", "\n")
+		s = string.gsub(s, "<[Ll][Ii]%f[%s>][^<>]*>%s*", "\n- ")
+		s = string.gsub(s, "</[Ll][Ii]>", "")
+		s = string.gsub(s, "</?[Cc][Oo][Dd][Ee]%f[%s>][^<>]*>", "`")
+		s = string.gsub(s, "</?[Ss][Tt][Rr][Oo][Nn][Gg]%f[%s>][^<>]*>", "**")
+		s = string.gsub(s, "</?[Bb]>", "**")
+		s = string.gsub(s, "</?[Ee][Mm]%f[%s>][^<>]*>", "*")
+		s = string.gsub(s, "</?[Ii]>", "*")
+		s = string.gsub(s, "</?[Pp]%f[%s>][^<>]*>", "\n")
 		s = decode_html_entities(s)
 	end
 
-	s = M.strip_remote_images(s)
+	s = trim(string.gsub(s, "\n\n\n+", "\n\n"))
+	-- Notes are drawn after the author's name, so a fence on their first line opens no code block.
+	s = string.sub(M.strip_remote_images("@ " .. s), 3)
 
 	if type(host) == "string" and host ~= "" then
 		local canon = M.canonical_host(host)
 		if canon ~= nil then
-			s = string.gsub(s, "%[([^%]]+)%]%((/[^/%s%)][^%s%)]*)%)", function(label: string, rel_path: string): string
+			s = string.gsub(s, "%[([^%[%]]+)%]%((/[^/%s%)][^%s%(%)]*)%)", function(label: string, rel_path: string): string
 				return "[" .. label .. "](https://" .. canon .. rel_path .. ")"
 			end)
 		end
 	end
 
-	s = string.gsub(s, "\n\n\n+", "\n\n")
-	s = trim(s)
 	local is_rich = has_html or has_md or string.find(s, "\n", 1, true) ~= nil
 	return s, is_rich
 end

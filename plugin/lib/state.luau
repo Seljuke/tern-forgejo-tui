@@ -135,12 +135,7 @@ export type Intent = {
 	toast: { level: "success" | "info" | "error", text: string, sub: string? }?,
 }
 
-local function trim(s: string?): string
-	if type(s) ~= "string" then
-		return ""
-	end
-	return string.match(s, "^%s*(.-)%s*$") or ""
-end
+local trim = url.trim
 
 function M.new_field(initial_text: string?): TextField
 	local t = initial_text or ""
