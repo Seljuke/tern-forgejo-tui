@@ -1,0 +1,9 @@
+# A closed block stops refreshing at once.
+# stats: .hits["GET /pulls"] == 2
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+close
+wait 400000

@@ -2101,6 +2101,14 @@ tern.block.define("forgejo", {
 		}
 	end,
 
+	unmount = function(state)
+		-- After a reload the pane may already belong to its next instance.
+		local entry = running[state.pane]
+		if entry ~= nil and entry.state == state then
+			retire(state.pane)
+		end
+	end,
+
 	title = function(state)
 		if state.page_mode == "pr_detail" and state.detail ~= nil then
 			local d = state.detail
