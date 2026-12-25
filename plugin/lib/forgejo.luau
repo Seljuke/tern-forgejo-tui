@@ -10,8 +10,10 @@ local url = require("./url")
 local M = {}
 
 local MAX_PAGINATION_PAGES = 5
+local PAGE_SIZE = 50
 local MAX_JOB_LOG_BYTES = 524288 -- 512 KiB rolling tail for streaming job logs
-local MAX_INLINE_REVIEW_FETCHES = 20
+local MAX_INLINE_REVIEW_FETCHES = 100
+local PARALLEL_REVIEW_FETCHES = 4
 
 export type ServerVersion = {
 	major: number,
@@ -362,6 +364,48 @@ local function parse_pagination(headers: { [string]: string }?, page: number, li
 		total_pages = math.max(1, math.ceil(total / limit))
 	end
 	return next_page, prev_page, total, total_pages
+end
+
+-- Reads a list page after page. Calls back with all items read and whether some are missing.
+local function fetch_pages(
+	host: string,
+	api_path: string,
+	opts: { query: { [string]: any }?, items_key: string?, total_may_be_of_page: boolean? }?,
+	cb: ({ any }?, boolean, string?) -> ()
+)
+	local o = opts or {}
+	local query: { [string]: any } = if o.query ~= nil then table.clone(o.query) else {}
+	query.limit = PAGE_SIZE
+	local acc: { any } = {}
+	local function fetch_page(page: number)
+		query.page = page
+		M.request(host, "GET", api_path, { query = query }, function(data, meta, err)
+			if err ~= nil then
+				cb(if page > 1 then acc else nil, page > 1, err)
+				return
+			end
+			local list = if o.items_key ~= nil and type(data) == "table" and type(data[o.items_key]) == "table"
+				then data[o.items_key]
+				else data
+			local batch = copy_array(list)
+			table.move(batch, 1, #batch, #acc + 1, acc)
+
+			local headers = if meta ~= nil then meta.headers else nil
+			local total = tonumber(get_header(headers, "x-total-count") or "")
+			local more = url.parse_link_header(get_header(headers, "link")).next_page ~= nil
+			if not more and #batch > 0 and total ~= nil then
+				-- Gitea cuts timeline pages before it drops inline comments from them, then sends the length of
+				-- the rest as the total: only an empty page tells the end there.
+				more = #acc < total or (o.total_may_be_of_page == true and total == #batch)
+			end
+			if more and page < MAX_PAGINATION_PAGES then
+				fetch_page(page + 1)
+			else
+				cb(acc, more, nil)
+			end
+		end)
+	end
+	fetch_page(1)
 end
 
 -- Version & runtime capability detection
@@ -720,26 +764,24 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 		cb(nil, rerr)
 		return
 	end
-	M.request(host, "GET", prefix .. "/pulls/" .. tostring(number) .. "/reviews", {
-		query = { limit = 50 },
-	}, function(data, _meta, err)
-		if err ~= nil then
+	fetch_pages(host, prefix .. "/pulls/" .. tostring(number) .. "/reviews", nil, function(reviews, incomplete, err)
+		if reviews == nil then
 			cb(nil, err)
 			return
 		end
-		local reviews = copy_array(data)
 		local reviews_with_comments: { any } = {}
 		for _, r in reviews do
 			if type(r) == "table" and tonumber(r.id) ~= nil and (tonumber(r.comments_count) or 0) > 0 then
-				table.insert(reviews_with_comments, r)
 				if #reviews_with_comments >= MAX_INLINE_REVIEW_FETCHES then
+					incomplete = true
 					break
 				end
+				table.insert(reviews_with_comments, r)
 			end
 		end
 
 		if #reviews_with_comments == 0 then
-			cb({ reviews = reviews, inline_threads = {} }, nil)
+			cb({ reviews = reviews, inline_threads = {}, incomplete = incomplete }, nil)
 			return
 		end
 
@@ -805,24 +847,38 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 				return ta < tb
 			end)
 
-			cb({ reviews = reviews, inline_threads = thread_list }, nil)
+			cb({ reviews = reviews, inline_threads = thread_list, incomplete = incomplete }, nil)
 		end
 
-		for _, r in reviews_with_comments do
+		-- A few at a time: Tern runs at most 16 fetches at once, for all plugins together.
+		local next_review = 0
+		local function fetch_next()
+			next_review += 1
+			local r = reviews_with_comments[next_review]
+			if r == nil then
+				return
+			end
 			M.request(
 				host,
 				"GET",
 				prefix .. "/pulls/" .. tostring(number) .. "/reviews/" .. tostring(r.id) .. "/comments",
 				nil,
-				function(cdata, _cmeta, _cerr)
+				function(cdata, _cmeta, cerr)
+					if cerr ~= nil then
+						incomplete = true
+					end
 					finish_one(cdata)
+					fetch_next()
 				end
 			)
+		end
+		for _ = 1, PARALLEL_REVIEW_FETCHES do
+			fetch_next()
 		end
 	end)
 end
 
-local function fetch_timeline_paginated(
+local function fetch_timeline(
 	host: string,
 	repo_path: string,
 	number: number,
@@ -833,61 +889,47 @@ local function fetch_timeline_paginated(
 		cb(nil, rerr)
 		return
 	end
-	local acc: { any } = {}
-	local function fetch_page(page: number)
-		M.request(host, "GET", prefix .. "/issues/" .. tostring(number) .. "/timeline", {
-			query = { limit = 50, page = page },
-		}, function(data, meta, err)
-			if err ~= nil then
-				if page == 1 then
-					cb(nil, err)
-				else
-					cb({ items = acc, has_more = true }, nil)
+	fetch_pages(host, prefix .. "/issues/" .. tostring(number) .. "/timeline", {
+		total_may_be_of_page = true,
+	}, function(raw_items, has_more, err)
+		if raw_items == nil then
+			cb(nil, err)
+			return
+		end
+		local acc: { any } = {}
+		for _, raw in raw_items do
+			if type(raw) == "table" then
+				local ev_type = tostring(raw.type or "comment")
+				local body = tostring(raw.body or "")
+				local is_system = (ev_type ~= "comment" and not (ev_type == "review" and trim(body) ~= ""))
+				local note, note_is_rich
+				if is_system then
+					note, note_is_rich = url.format_system_note(state_mod.format_timeline_system_event(raw), host)
 				end
-				return
+				table.insert(acc, {
+					id = tonumber(raw.id) or 0,
+					type = ev_type,
+					is_system = is_system,
+					user = raw.user,
+					body = if is_system then "" else safe_body(raw),
+					note = note,
+					note_is_rich = note_is_rich,
+					created_at = raw.created_at,
+					updated_at = raw.updated_at,
+					review_id = tonumber(raw.review_id),
+				})
 			end
-			local batch = copy_array(data)
-			for _, raw in batch do
-				if type(raw) == "table" then
-					local ev_type = tostring(raw.type or "comment")
-					local body = tostring(raw.body or "")
-					local is_system = (ev_type ~= "comment" and not (ev_type == "review" and trim(body) ~= ""))
-					local note, note_is_rich
-					if is_system then
-						note, note_is_rich = url.format_system_note(state_mod.format_timeline_system_event(raw), host)
-					end
-					table.insert(acc, {
-						id = tonumber(raw.id) or 0,
-						type = ev_type,
-						is_system = is_system,
-						user = raw.user,
-						body = if is_system then "" else safe_body(raw),
-						note = note,
-						note_is_rich = note_is_rich,
-						created_at = raw.created_at,
-						updated_at = raw.updated_at,
-						review_id = tonumber(raw.review_id),
-					})
-				end
-			end
-			local link = url.parse_link_header(get_header(if meta ~= nil then meta.headers else nil, "link"))
-			local next_page = link.next_page
-			if next_page ~= nil and page < MAX_PAGINATION_PAGES then
-				fetch_page(next_page)
-			else
-				cb({ items = acc, has_more = (next_page ~= nil) }, nil)
-			end
-		end)
-	end
-	fetch_page(1)
+		end
+		cb({ items = acc, has_more = has_more }, nil)
+	end)
 end
 
 function M.get_pr_timeline(host: string, repo_path: string, number: number, cb: (any?, string?) -> ())
-	fetch_timeline_paginated(host, repo_path, number, cb)
+	fetch_timeline(host, repo_path, number, cb)
 end
 
 function M.get_issue_timeline(host: string, repo_path: string, number: number, cb: (any?, string?) -> ())
-	fetch_timeline_paginated(host, repo_path, number, cb)
+	fetch_timeline(host, repo_path, number, cb)
 end
 
 function M.get_pr_diff_snapshot(
@@ -1005,21 +1047,21 @@ function M.get_pr_diff_snapshot(
 	end)
 end
 
-function M.get_pr_commits(host: string, repo_path: string, number: number, cb: ({ any }?, string?) -> ())
+function M.get_pr_commits(host: string, repo_path: string, number: number, cb: (any?, string?) -> ())
 	local prefix, rerr = repo_api_prefix(repo_path)
 	if prefix == nil then
 		cb(nil, rerr)
 		return
 	end
-	M.request(host, "GET", prefix .. "/pulls/" .. tostring(number) .. "/commits", {
-		query = { limit = 50, files = false, verification = false },
-	}, function(data, _meta, err)
-		if err ~= nil then
+	fetch_pages(host, prefix .. "/pulls/" .. tostring(number) .. "/commits", {
+		query = { files = false, verification = false },
+	}, function(raw_commits, has_more, err)
+		if raw_commits == nil then
 			cb(nil, err)
 			return
 		end
 		local out: { any } = {}
-		for _, c in copy_array(data) do
+		for _, c in raw_commits do
 			if type(c) == "table" then
 				local commit_obj = if type(c.commit) == "table" then c.commit else {}
 				local author_obj = if type(commit_obj.author) == "table" then commit_obj.author else {}
@@ -1037,7 +1079,7 @@ function M.get_pr_commits(host: string, repo_path: string, number: number, cb: (
 				})
 			end
 		end
-		cb(out, nil)
+		cb({ items = out, has_more = has_more }, nil)
 	end)
 end
 
@@ -1420,22 +1462,19 @@ function M.get_action_run(host: string, repo_path: string, run_id: number, cb: (
 	end)
 end
 
-function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, cb: ({ any }?, string?) -> ())
+function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, cb: (any?, string?) -> ())
 	local prefix, rerr = repo_api_prefix(repo_path)
 	if prefix == nil then
 		cb(nil, rerr)
 		return
 	end
-	M.request(host, "GET", prefix .. "/actions/runs/" .. tostring(run_id) .. "/jobs", {
-		query = { limit = 50 },
-	}, function(data, _meta, err)
-		if err ~= nil then
+	fetch_pages(host, prefix .. "/actions/runs/" .. tostring(run_id) .. "/jobs", {
+		items_key = "jobs",
+	}, function(raw_jobs, has_more, err)
+		if raw_jobs == nil then
 			cb(nil, err)
 			return
 		end
-		local raw_jobs = if type(data) == "table" and type(data.jobs) == "table"
-			then copy_array(data.jobs)
-			else copy_array(data)
 		local out: { any } = {}
 		for idx, j in raw_jobs do
 			if type(j) == "table" then
@@ -1453,7 +1492,7 @@ function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, 
 				})
 			end
 		end
-		cb(out, nil)
+		cb({ items = out, has_more = has_more }, nil)
 	end)
 end
 

@@ -1,0 +1,16 @@
+# Timeline, reviews, commits and jobs beyond the first page.
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#100']"
+plugins expect "Remark 121."
+plugins expect "Inline remark 60."
+key 3
+plugins expect "Commit number 60"
+key Escape
+key Tab
+plugins expect "Nightly CI"
+dblclick "[data-key='8502']"
+plugins expect "matrix-60"

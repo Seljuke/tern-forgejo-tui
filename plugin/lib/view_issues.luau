@@ -532,14 +532,11 @@ function M.render_detail(state: any, _cx: any): { main: any, dock: any }
 		if idet.timeline.data ~= nil and idet.timeline.data.has_more == true then
 			table.insert(
 				children,
-				ui.node("row", { key = "tl_more", role = "forgejo.section-notice" }, {
-					ui.text({
-						ui.span(
-							"Showing first " .. tostring(#items) .. " timeline items; more available in Forgejo.",
-							"muted"
-						),
-					}),
-				})
+				view_list.missing_notice(
+					ui,
+					"tl_more",
+					"Showing first " .. tostring(#items) .. " timeline items; more available in Forgejo."
+				)
 			)
 		end
 	end

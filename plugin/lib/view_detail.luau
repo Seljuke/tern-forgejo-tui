@@ -432,17 +432,21 @@ local function render_overview_tab(ui: any, state: any, d: any, pr: any, now_uni
 			)
 		end
 
+		if d.reviews.data ~= nil and d.reviews.data.incomplete == true then
+			table.insert(
+				children,
+				view_list.missing_notice(ui, "rv_more", "Some reviews or inline comments are missing here; see Forgejo for all.")
+			)
+		end
+
 		if d.timeline.data ~= nil and d.timeline.data.has_more == true then
 			table.insert(
 				children,
-				ui.node("row", { key = "tl_more", role = "forgejo.section-notice" }, {
-					ui.text({
-						ui.span(
-							"Showing first " .. tostring(#tl_items) .. " timeline items; more available in Forgejo.",
-							"muted"
-						),
-					}),
-				})
+				view_list.missing_notice(
+					ui,
+					"tl_more",
+					"Showing first " .. tostring(#tl_items) .. " timeline items; more available in Forgejo."
+				)
 			)
 		end
 	end
@@ -871,6 +875,13 @@ local function render_commits_tab(ui: any, d: any, now_unix: number): any
 		}),
 	}
 
+	if d.commits.data.has_more == true then
+		table.insert(
+			children,
+			view_list.missing_notice(ui, "cm_more", "Showing " .. tostring(#commits) .. " commits; more available in Forgejo.")
+		)
+	end
+
 	if selected_commit ~= nil then
 		local msg = tostring(selected_commit.message or selected_commit.title or "")
 		local msg_code = ui.code(msg, nil, nil)
@@ -1094,6 +1105,12 @@ local function render_actions_tab(ui: any, state: any, d: any, now_unix: number)
 				rows = rows,
 			})
 		)
+		if d.jobs.data ~= nil and d.jobs.data.has_more == true then
+			table.insert(
+				children,
+				view_list.missing_notice(ui, "jobs_more", "Showing first " .. tostring(#jobs) .. " jobs; more available in Forgejo.")
+			)
+		end
 	end
 
 	return ui.node("col", { key = "tab_actions", gap = "sm" }, children)

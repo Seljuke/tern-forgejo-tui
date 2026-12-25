@@ -424,7 +424,29 @@ class MockState:
             ],
         }
 
+        # Pull request 100 has more of everything than one page holds.
+        self.pr_commits[("alice/demo-repo", 100)] = [
+            {
+                "sha": f"{i:08x}" * 5,
+                "commit": {"message": f"Commit number {i}", "author": {"name": "Bob Reviewer", "date": "2026-04-08T10:00:00Z"}},
+                "author": self.user_reviewer,
+            }
+            for i in range(1, 61)
+        ]
+
         self.pr_reviews = {
+            ("alice/demo-repo", 100): [
+                {
+                    "id": 3200 + i,
+                    "user": self.user_reviewer,
+                    "body": "",
+                    "state": "COMMENT",
+                    "dismissed": False,
+                    "comments_count": 1,
+                    "submitted_at": "2026-04-09T10:00:00Z",
+                }
+                for i in range(1, 61)
+            ],
             ("alice/demo-repo", 101): [
                 {
                     "id": 3001,
@@ -438,6 +460,22 @@ class MockState:
             ],
         }
         self.review_comments = {
+            **{
+                3200 + i: [
+                    {
+                        "id": 3300 + i,
+                        "pull_request_review_id": 3200 + i,
+                        "path": "src/diff.luau",
+                        "position": i,
+                        "original_position": i,
+                        "body": f"Inline remark {i}.",
+                        "user": self.user_reviewer,
+                        "resolver": None,
+                        "created_at": "2026-04-09T10:00:00Z",
+                    }
+                ]
+                for i in range(1, 61)
+            },
             3001: [
                 {
                     "id": 3101,
@@ -482,6 +520,16 @@ class MockState:
         )
 
         self.timelines = {
+            ("alice/demo-repo", 100): [
+                {
+                    "id": 4300 + i,
+                    "type": "code" if i % 5 == 0 else "comment",
+                    "body": f"Remark {i}.",
+                    "user": self.user_reviewer,
+                    "created_at": "2026-04-09T10:00:00Z",
+                }
+                for i in range(1, 122)
+            ],
             ("alice/demo-repo", 101): [
                 {
                     "id": 4001,
@@ -671,15 +719,16 @@ class MockState:
         }
 
         self.run_jobs = {
+            8502: [
+                {"id": 9600 + i, "name": f"matrix-{i}", "status": "success", "runs_on": ["ubuntu-latest"], "needs": []}
+                for i in range(1, 61)
+            ],
             7701: [
                 {"id": 9001, "name": "publish", "status": "skipped", "runs_on": ["ubuntu-latest"], "needs": []},
             ],
             8501: [
                 {"id": 9501, "name": "deploy-staging", "status": "running", "runs_on": ["ubuntu-latest"], "needs": []},
                 {"id": 9502, "name": "smoke", "status": "waiting", "runs_on": ["ubuntu-latest"], "needs": ["deploy-staging"]},
-            ],
-            8502: [
-                {"id": 9503, "name": "build", "status": "success", "runs_on": ["ubuntu-latest"], "needs": []},
             ],
             8001: [
                 {"id": 9101, "name": "unit-tests", "status": "success", "runs_on": ["ubuntu-latest"], "needs": []},
@@ -693,7 +742,6 @@ class MockState:
         self.job_logs = {
             9501: "\x1b[32m==> Deploying staging\x1b[0m\nDEPLOY_STAGING_LOG_OK\n",
             9502: "Waiting for deploy-staging...\n",
-            9503: "Build succeeded.\n",
             9101: "\x1b[32mPASS\x1b[0m all unit tests\n",
             9201: "Lint clean.\n",
         }
@@ -876,6 +924,12 @@ def make_handler(state: MockState):
                     self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
+
+        def _send_page(self, items: list, query: dict, total: int | None = None):
+            """One page, with the total of all pages unless the server is known to report another."""
+            limit = min(int(query.get("limit", 50)), 50)
+            start = (int(query.get("page", 1)) - 1) * limit
+            self._send_json(200, items[start : start + limit], {"X-Total-Count": str(len(items) if total is None else total)})
 
         def _read_body_json(self):
             clen = int(self.headers.get("Content-Length") or "0")
@@ -1174,7 +1228,7 @@ def make_handler(state: MockState):
             m_commits = re.match(r"^/pulls/(\d+)/commits$", sub)
             if m_commits and method == "GET":
                 num = int(m_commits.group(1))
-                self._send_json(200, state.pr_commits.get((repo_path, num), []))
+                self._send_page(state.pr_commits.get((repo_path, num), []), query)
                 return
 
             # PR merge
@@ -1202,7 +1256,7 @@ def make_handler(state: MockState):
                 with state.lock:
                     revs = state.pr_reviews.setdefault((repo_path, num), [])
                     if method == "GET":
-                        self._send_json(200, copy.deepcopy(revs))
+                        self._send_page(copy.deepcopy(revs), query)
                         return
                     if method == "POST":
                         rid = state.alloc_id()
@@ -1351,7 +1405,14 @@ def make_handler(state: MockState):
                 num = int(m_tl.group(1))
                 with state.lock:
                     items = copy.deepcopy(state.timelines.get((repo_path, num), []))
-                self._send_json(200, items)
+                if state.flavor == "gitea":
+                    # Gitea 28 drops inline comments after cutting the page and counts what is left of it.
+                    limit = min(int(query.get("limit", 50)), 50)
+                    start = (int(query.get("page", 1)) - 1) * limit
+                    items = [ev for ev in items[start : start + limit] if ev["type"] != "code"]
+                    self._send_json(200, items, {"X-Total-Count": str(len(items))})
+                    return
+                self._send_page([ev for ev in items if ev["type"] != "code"], query)
                 return
 
             # Issue / PR comment POST
@@ -1444,8 +1505,13 @@ def make_handler(state: MockState):
                 with state.lock:
                     jobs = copy.deepcopy(state.run_jobs.get(rid, []))
                 if state.flavor == "gitea":
-                    jobs = [gitea_job(j) for j in jobs]
-                self._send_json(200, {"total_count": len(jobs), "jobs": jobs})
+                    limit = min(int(query.get("limit", 50)), 50)
+                    start = (int(query.get("page", 1)) - 1) * limit
+                    page = [gitea_job(j) for j in jobs[start : start + limit]]
+                    self._send_json(200, {"total_count": len(jobs), "jobs": page}, {"X-Total-Count": str(len(jobs))})
+                    return
+                # Forgejo answers with a bare array of all jobs, whatever the page.
+                self._send_json(200, jobs)
                 return
 
             # Run rerun / cancel

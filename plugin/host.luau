@@ -635,7 +635,7 @@ fetch_section = function(state: any, cx: any, section: string)
 		end)
 	elseif section == "commits" then
 		begin_load(d.commits)
-		forgejo.get_pr_commits(profile.host, repo_path, num, function(items, err)
+		forgejo.get_pr_commits(profile.host, repo_path, num, function(data, err)
 			if not is_current(state, profile.host, nil, req_id, "commits", "pr") then
 				return
 			end
@@ -647,7 +647,7 @@ fetch_section = function(state: any, cx: any, section: string)
 				end
 			else
 				d.commits.status = "ok"
-				d.commits.data = { items = items or {} }
+				d.commits.data = data
 			end
 			cx:render()
 		end)
@@ -708,17 +708,17 @@ fetch_section = function(state: any, cx: any, section: string)
 		end
 		d.jobs.status = "loading"
 		d.jobs.error = nil
-		forgejo.get_action_run_jobs(profile.host, repo_path, d.selected_run_id, function(items, err)
+		forgejo.get_action_run_jobs(profile.host, repo_path, d.selected_run_id, function(data, err)
 			if not is_current(state, profile.host, nil, req_id, "jobs", "pr") then
 				return
 			end
-			if err ~= nil then
+			if err ~= nil or data == nil then
 				d.jobs.status = "error"
 				d.jobs.error = err
 			else
-				local list = items or {}
+				local list = data.items
 				d.jobs.status = "ok"
-				d.jobs.data = { items = list }
+				d.jobs.data = data
 				local found = false
 				if d.selected_job_id ~= nil then
 					for _, j in list do
@@ -898,12 +898,12 @@ fetch_action_section = function(state: any, cx: any, section: string)
 		end)
 	elseif section == "jobs" then
 		begin_load(ad.jobs)
-		forgejo.get_action_run_jobs(profile.host, ad.repo_path, ad.run_id, function(items, err)
+		forgejo.get_action_run_jobs(profile.host, ad.repo_path, ad.run_id, function(data, err)
 			if not is_current(state, profile.host, nil, req_id, "jobs", "action") then
 				return
 			end
 			ad.jobs.refreshing = false
-			if err ~= nil or items == nil then
+			if err ~= nil or data == nil then
 				if ad.jobs.data == nil then
 					ad.jobs.status = "error"
 					ad.jobs.error = err or "Failed to load jobs."
@@ -912,7 +912,8 @@ fetch_action_section = function(state: any, cx: any, section: string)
 				return
 			end
 			ad.jobs.status = "ok"
-			ad.jobs.data = { items = items }
+			local items = data.items
+			ad.jobs.data = data
 
 			local auto_open_job = nil
 			if ad.pending_job_index ~= nil then

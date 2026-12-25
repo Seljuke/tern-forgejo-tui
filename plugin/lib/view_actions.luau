@@ -484,6 +484,12 @@ function M.render_detail(state: any, _cx: any): { main: any, dock: any }
 				rows = rows,
 			})
 		)
+		if ad.jobs.data ~= nil and ad.jobs.data.has_more == true then
+			table.insert(
+				children,
+				view_list.missing_notice(ui, "jobs_more", "Showing first " .. tostring(#jobs) .. " jobs; more available in Forgejo.")
+			)
+		end
 	end
 
 	return {
