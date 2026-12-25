@@ -479,6 +479,8 @@ fetch_list = function(state: any, cx: any)
 	)
 end
 
+local FULL_RELOAD_TICKS = 5
+
 -- The section each tab of a pull request reads, all about its head commit.
 local TAB_SECTIONS = { changes = "diff_snapshot", commits = "commits", actions = "runs" }
 
@@ -548,7 +550,8 @@ fetch_section = function(state: any, cx: any, section: string, load: ("full" | "
 			end
 			local moved = previous ~= nil
 				and (previous.head_sha ~= data.head_sha or previous.base_sha ~= data.base_sha)
-			-- New comments, reviews and events all move updated_at, though only to the second.
+			-- New comments, reviews and events move updated_at, though only to the second. Edited comments and
+			-- resolved threads move nothing, hence a full reload every few ticks.
 			local stamp = table.concat({
 				tostring(data.updated_at),
 				tostring(data.head_sha),
@@ -556,6 +559,10 @@ fetch_section = function(state: any, cx: any, section: string, load: ("full" | "
 				tostring(data.review_comments),
 			}, " ")
 			if load == "tick" then
+				d.ticks += 1
+				if d.ticks % FULL_RELOAD_TICKS == 0 then
+					d.loaded_stamp = nil
+				end
 				-- Runs progress without touching the pull request.
 				if d.tab == "actions" or (d.reload_needed and TAB_SECTIONS[d.tab] ~= nil) then
 					d[TAB_SECTIONS[d.tab]].waiting_for_pr = true

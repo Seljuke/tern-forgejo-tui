@@ -62,7 +62,7 @@ Binary files a/assets/logo.bin and b/assets/logo.bin differ
 
 
 class MockState:
-    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo", push_on_read: int = 0, fail_once: str = ""):
+    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo", push_on_read: int = 0, fail_once: str = "", edit_on_read: int = 0):
         self.lock = threading.Lock()
         self.token = token
         self.token_file = token_file
@@ -77,6 +77,7 @@ class MockState:
         self.push_on_read = push_on_read
         self.pr_101_reads = 0
         self.fail_once = fail_once
+        self.edit_on_read = edit_on_read
         self.outdated_run_queries = 0
         self.next_id = 5000
         self.port = 0
@@ -842,6 +843,11 @@ class MockState:
         self.runs[repo].insert(0, {**run, "id": 8003, "run_number": 43, "commit_sha": sha})
         self.run_jobs[8003] = [{"id": 9510, "name": "check-after-push", "status": "success", "runs_on": [], "needs": []}]
 
+    def edit_pr_101_comments(self):
+        """A comment is edited and a thread resolved, neither of which moves the pull request's updated_at."""
+        self.timelines[("alice/demo-repo", 101)][0]["body"] = "Looks good after a second read"
+        self.review_comments[3001][0]["resolver"] = self.user_reviewer
+
     def alloc_id(self) -> int:
         self.next_id += 1
         return self.next_id
@@ -1248,6 +1254,8 @@ def make_handler(state: MockState):
                             state.pr_101_reads += 1
                             if state.pr_101_reads == state.push_on_read:
                                 state.push_to_pr_101()
+                            if state.pr_101_reads == state.edit_on_read:
+                                state.edit_pr_101_comments()
                         self._send_json(200, copy.deepcopy(pr))
                         return
                     if method == "PATCH":
@@ -1667,10 +1675,13 @@ def main():
     parser.add_argument("--version", default="17.0.3")
     parser.add_argument("--flavor", choices=("forgejo", "gitea"), default="forgejo")
     parser.add_argument("--push-on-read", type=int, default=0, help="read of pull request 101 that finds a new commit")
+    parser.add_argument(
+        "--edit-on-read", type=int, default=0, help="read of pull request 101 that finds an edited comment and a resolved thread"
+    )
     parser.add_argument("--fail-once", default="", help="repository route whose first request gets a 500")
     args = parser.parse_args()
 
-    state = MockState(args.token, args.token_file, args.version, args.flavor, args.push_on_read, args.fail_once)
+    state = MockState(args.token, args.token_file, args.version, args.flavor, args.push_on_read, args.fail_once, args.edit_on_read)
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
     state.seed(port)

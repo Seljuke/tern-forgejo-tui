@@ -1,0 +1,13 @@
+# Automatic refreshes show an edited comment and a resolved thread, though updated_at stays the same.
+# mock: --edit-on-read 2
+# stats: .hits["GET /pulls/101"] == 12 and .hits["GET /pulls/101/reviews"] == 4
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#101']"
+plugins expect "Approve"
+wait 605000
+plugins expect "Looks good after a second read"
+plugins expect "Resolved by @reviewer1"
