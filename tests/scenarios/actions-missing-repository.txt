@@ -1,0 +1,19 @@
+# A 404 for one repository says nothing about the others: no fallback to /actions/tasks.
+# stats: .hits["GET /actions/tasks"] == null
+size 1280 860
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+key Tab
+plugins expect "Deploy staging"
+key g
+type "gone-repo"
+wait 600
+key Enter
+plugins expect "Repository not found"
+key g
+type "demo-repo"
+wait 600
+key Enter
+plugins expect "deploy.yml · Deploy staging"

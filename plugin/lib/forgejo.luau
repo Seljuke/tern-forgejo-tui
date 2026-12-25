@@ -374,26 +374,6 @@ function M.get_cached_version(host: string?): ServerVersion?
 	return version_cache[canon]
 end
 
-function M.mark_actions_runs_unsupported(host: string)
-	local canon = url.canonical_host(host)
-	if canon == nil then
-		return
-	end
-	local cached = version_cache[canon]
-	if cached ~= nil then
-		cached.supports_actions_runs = false
-		cached.supports_actions_job_detail = false
-	else
-		version_cache[canon] = {
-			major = 15,
-			minor = 0,
-			raw = "legacy",
-			supports_actions_runs = false,
-			supports_actions_job_detail = false,
-		}
-	end
-end
-
 function M.get_version(host: string, cb: (ServerVersion?, string?) -> ())
 	local profile, perr = auth.get_profile(host)
 	if profile == nil then
@@ -1378,8 +1358,15 @@ function M.list_actions_runs(
 			return
 		end
 		if status == 404 or status == 501 then
-			M.mark_actions_runs_unsupported(host)
-			M.list_actions_tasks(host, repo_path, params, cb)
+			-- Either this server has no /actions/runs or only this repository is missing: ask its version again.
+			version_cache[canon] = nil
+			M.get_version(host, function(ver, _verr)
+				if ver ~= nil and not ver.supports_actions_runs then
+					M.list_actions_tasks(host, repo_path, params, cb)
+				else
+					cb(nil, err)
+				end
+			end)
 			return
 		end
 		if err ~= nil then

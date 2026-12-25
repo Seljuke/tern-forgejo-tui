@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -117,6 +118,14 @@ class MockState:
                 "has_actions": True,
                 "has_issues": True,
             },
+        }
+
+        # The search still lists this one, every other route answers 404.
+        self.repos["other/gone-repo"] = {
+            "id": 503,
+            "name": "gone-repo",
+            "full_name": "other/gone-repo",
+            "description": "Deleted repository",
         }
 
         self.labels = {
@@ -895,6 +904,10 @@ def make_handler(state: MockState):
                         "image_leak_hits": state.image_leak_hits,
                         "refused_status_filters": state.refused_status_filters,
                         "request_count": len(state.requests),
+                        # "GET /pulls/101" -> how often, for one repository and without the query.
+                        "hits": Counter(
+                            f"{r['method']} " + re.sub(r"^/api/v1(/repos/[^/]+/[^/]+)?", "", r["path"]) for r in state.requests
+                        ),
                         "version": state.version,
                         "token_gen": state.token_gen,
                     }
@@ -1072,7 +1085,7 @@ def make_handler(state: MockState):
             repo_path = f"{unquote(m.group(1))}/{unquote(m.group(2))}"
             sub = m.group(3)
 
-            if repo_path not in state.repos:
+            if repo_path not in state.repos or repo_path == "other/gone-repo":
                 self._send_json(404, {"message": "Repository not found"})
                 return
 

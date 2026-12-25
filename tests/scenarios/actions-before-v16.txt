@@ -1,0 +1,10 @@
+# Servers without /actions/runs list their tasks instead.
+# mock: --version 15.0.0+gitea-1.22.0
+# stats: .hits["GET /actions/tasks"] >= 2
+size 1280 860
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+key Tab
+plugins expect "Forgejo < 16.0 compatibility mode"
