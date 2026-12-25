@@ -1173,6 +1173,15 @@ end
 
 -- Forgejo Actions (v16+ /actions/runs + automatic <=v15 /actions/tasks fallback)
 
+-- Gitea reports a finished run or job as "completed" and puts the result in `conclusion`.
+local function action_status(raw: any): string
+	local status = string.lower(tostring(raw.status or ""))
+	if status == "completed" and type(raw.conclusion) == "string" then
+		return string.lower(raw.conclusion)
+	end
+	return status
+end
+
 local function normalize_action_run(raw: any, is_legacy: boolean): any
 	local dur_secs: number? = nil
 	if type(raw.duration) == "number" and raw.duration >= 0 then
@@ -1184,7 +1193,9 @@ local function normalize_action_run(raw: any, is_legacy: boolean): any
 			dur_secs = t1 - t0
 		end
 	end
-	local workflow_id = tostring(raw.workflow_id or raw.name or "")
+	-- Gitea has no workflow_id on runs; its path is "<workflow file>@<full ref>".
+	local path_file = if type(raw.path) == "string" then string.match(raw.path, "^(.-)@refs/") else nil
+	local workflow_id = tostring(raw.workflow_id or path_file or raw.name or "")
 	local title = tostring(raw.title or raw.display_title or raw.name or workflow_id)
 	local raw_ref = tostring(raw.prettyref or raw.head_branch or raw.ref or "")
 	local short_ref = string.gsub(raw_ref, "^refs/heads/", "")
@@ -1195,7 +1206,7 @@ local function normalize_action_run(raw: any, is_legacy: boolean): any
 		run_number = run_number,
 		title = title,
 		workflow_id = workflow_id,
-		status = string.lower(tostring(raw.status or "")),
+		status = action_status(raw),
 		event = tostring(raw.event or ""),
 		ref = short_ref,
 		full_ref = raw_ref,
@@ -1423,7 +1434,7 @@ function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, 
 					id = tonumber(j.id) or 0,
 					index = idx - 1,
 					name = tostring(j.name or ("job #" .. tostring(j.id or idx))),
-					status = string.lower(tostring(j.status or "")),
+					status = action_status(j),
 					runner = if #runs_on > 0 then table.concat(runs_on, ", ") else tostring(j.runner_name or ""),
 					needs = needs,
 					task_id = tonumber(j.task_id),

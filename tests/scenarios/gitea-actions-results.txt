@@ -1,0 +1,21 @@
+# Gitea reports finished runs and jobs as `completed` plus a `conclusion`,
+# and the workflow file in `path`.
+# mock: --flavor gitea --version 29.0.0
+size 1280 860
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+key Tab
+plugins expect "Deploy staging"
+plugins expect "deploy.yml · Deploy staging"
+plugins expect "cancelled"
+dblclick "[data-key='7701']"
+plugins expect "publish"
+plugins expect "skipped"
+key Escape
+plugins expect "PR stress test"
+dblclick "[data-key='8002']"
+plugins expect "huge-log"
+plugins expect "Failed"
+plugins expect "Passed"
