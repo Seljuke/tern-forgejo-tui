@@ -46,7 +46,8 @@ local function is_binary_diff(file: any): boolean
 	if type(d) ~= "string" then
 		return false
 	end
-	return string.find(d, "Binary files ", 1, true) ~= nil or string.find(d, "GIT binary patch", 1, true) ~= nil
+	-- split_unified_diff starts a binary file's chunk at its marker line; elsewhere the words are content.
+	return string.sub(d, 1, 13) == "Binary files " or string.sub(d, 1, 16) == "GIT binary patch"
 end
 
 -- Flat chronological comment card (Forgejo PR/Issue general comments are unthreaded).
