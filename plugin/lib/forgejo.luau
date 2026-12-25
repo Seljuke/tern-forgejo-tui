@@ -575,9 +575,14 @@ local function map_pr_sort(order_by: string?, dir: string?, is_pulls_endpoint: b
 	end
 end
 
--- Bodies are made safe once, on arrival: the views draw them on every key and refresh.
+-- Bodies are made safe once, on arrival: the views draw them on every key and refresh. Lists show none.
 local function safe_body(raw: any): string
 	return url.strip_remote_images(tostring(raw.body or ""))
+end
+
+local function with_body(item: any, raw: any): any
+	item.body = safe_body(raw)
+	return item
 end
 
 local function normalize_pr(raw: any, fallback_repo: string?): any
@@ -596,7 +601,6 @@ local function normalize_pr(raw: any, fallback_repo: string?): any
 		number = tonumber(raw.number) or 0,
 		repo_path = repo_path,
 		title = tostring(raw.title or ""),
-		body = safe_body(raw),
 		state = tostring(raw.state or "open"),
 		merged = merged,
 		draft = draft,
@@ -756,7 +760,7 @@ function M.get_pr(host: string, repo_path: string, number: number, cb: (any?, st
 			cb(nil, err or "Failed to load pull request.")
 			return
 		end
-		cb(normalize_pr(data, repo_path), nil)
+		cb(with_body(normalize_pr(data, repo_path), data), nil)
 	end)
 end
 
@@ -1173,7 +1177,7 @@ function M.update_pr(host: string, repo_path: string, number: number, fields: { 
 			cb(nil, err)
 			return
 		end
-		cb(if type(data) == "table" then normalize_pr(data, repo_path) else data, nil)
+		cb(if type(data) == "table" then with_body(normalize_pr(data, repo_path), data) else data, nil)
 	end)
 end
 
@@ -1653,7 +1657,6 @@ local function normalize_issue(raw: any, fallback_repo: string?): any
 		number = tonumber(raw.number) or 0,
 		repo_path = url.extract_repo_path(raw) or fallback_repo or "",
 		title = tostring(raw.title or ""),
-		body = safe_body(raw),
 		state = tostring(raw.state or "open"),
 		user = raw.user,
 		comments = tonumber(raw.comments) or 0,
@@ -1758,7 +1761,7 @@ function M.get_issue(host: string, repo_path: string, number: number, cb: (any?,
 			cb(nil, err or "Failed to load issue.")
 			return
 		end
-		cb(normalize_issue(data, repo_path), nil)
+		cb(with_body(normalize_issue(data, repo_path), data), nil)
 	end)
 end
 
@@ -1816,7 +1819,7 @@ function M.create_issue(
 				cb(nil, err)
 				return
 			end
-			cb(if type(data) == "table" then normalize_issue(data, repo_path) else data, nil)
+			cb(if type(data) == "table" then with_body(normalize_issue(data, repo_path), data) else data, nil)
 		end)
 	end
 
@@ -1870,7 +1873,7 @@ function M.update_issue(host: string, repo_path: string, number: number, fields:
 			cb(nil, err)
 			return
 		end
-		cb(if type(data) == "table" then normalize_issue(data, repo_path) else data, nil)
+		cb(if type(data) == "table" then with_body(normalize_issue(data, repo_path), data) else data, nil)
 	end)
 end
 

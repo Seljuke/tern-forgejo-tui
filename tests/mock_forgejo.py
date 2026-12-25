@@ -568,6 +568,7 @@ class MockState:
                         ("comment", "<a " * 20000 + "![" * 20000),
                         ("commit_ref", "<li>" * 20000 + "[" * 20000),
                         ("commit_ref", f"~~~\n![note]({origin}/note.png)\n~~~"),
+                        ("comment", "![\n~~~\n" + "~" * 60000 + "`"),
                         ("comment", "End of the hostile comments"),
                     ]
                 )

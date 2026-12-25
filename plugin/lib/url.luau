@@ -598,7 +598,7 @@ function M.strip_remote_images(md: string?): string
 				run ~= nil
 				and #run >= #fence
 				and string.sub(run, 1, 1) == string.sub(fence, 1, 1)
-				and string.find(run, string.sub(fence, 1, 1) .. "+$") == 1
+				and string.find(run, "^" .. string.sub(fence, 1, 1) .. "+$") ~= nil
 				and (not sure or string.find(indent, "^ ? ? ?$") ~= nil)
 			then
 				fence = nil
