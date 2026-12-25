@@ -24,9 +24,11 @@ plugin/
     view_overlays.luau      # TSP view: modal dialogs & drawers
 scripts/
   test-e2e.sh               # Isolated sandboxed desktop Tern E2E suite
+  test-headless.sh          # Headless scenarios (tern plugin test) against the mock server
   test-docker.sh            # Ephemeral real Forgejo Docker smoke script
 tests/
-  mock_forgejo.py           # Stdlib Python loopback mock Forgejo REST v1 server
+  mock_forgejo.py           # Stdlib Python loopback mock Forgejo REST v1 server (--flavor gitea for Gitea's Actions API)
+  scenarios/*.txt           # Headless scenarios; a "# mock: ..." line passes arguments to the mock
 ```
 
 ### Module Boundaries
@@ -63,6 +65,7 @@ tests/
 Run from the repository root:
 
 ```sh
+bash scripts/test-headless.sh
 bash scripts/test-e2e.sh
 bash scripts/test-docker.sh
 ```

@@ -187,6 +187,14 @@ Spins up a stdlib Python mock Forgejo server (`tests/mock_forgejo.py`) and an is
 bash scripts/test-e2e.sh
 ```
 
+### Headless scenarios
+
+Runs each `tests/scenarios/*.txt` with `tern plugin test`, without a window or daemon, against its own mock server. Pass scenario paths to run only those:
+
+```sh
+bash scripts/test-headless.sh
+```
+
 ### Real Forgejo Docker smoke test
 
 Starts an ephemeral local Forgejo container on `127.0.0.1` (`FORGEJO_IMAGE=codeberg.org/forgejo/forgejo:17` by default), seeds a real repository/issue/PR via Forgejo REST API v1, and verifies real wire compatibility in an isolated Tern sandbox:

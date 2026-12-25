@@ -61,12 +61,13 @@ Binary files a/assets/logo.bin and b/assets/logo.bin differ
 
 
 class MockState:
-    def __init__(self, token: str, token_file: str | None, version: str):
+    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo"):
         self.lock = threading.Lock()
         self.token = token
         self.token_file = token_file
         self.token_gen = 1
         self.version = version
+        self.flavor = flavor
         self.fail_401_remaining = 0
         self.delay_once: dict | None = None
         self.requests: list[dict] = []
@@ -519,10 +520,61 @@ class MockState:
                     "updated_at": "2026-04-15T11:37:00Z",
                     "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/8002",
                 },
+                {
+                    "id": 7901,
+                    "run_number": 40,
+                    "workflow_id": "ci.yml",
+                    "title": "Waiting for a runner",
+                    "status": "waiting",
+                    "event": "push",
+                    "prettyref": "main",
+                    "head_branch": "main",
+                    "commit_sha": "cccc7901cccc7901cccc7901cccc7901cccc7901",
+                    "actor": self.user_alice,
+                    "duration": 0,
+                    "created_at": "2026-04-15T07:00:00Z",
+                    "updated_at": "2026-04-15T07:00:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/7901",
+                },
+                {
+                    "id": 7801,
+                    "run_number": 39,
+                    "workflow_id": "deploy.yml",
+                    "title": "Blocked by concurrency group",
+                    "status": "blocked",
+                    "event": "push",
+                    "prettyref": "main",
+                    "head_branch": "main",
+                    "commit_sha": "bbbb7801bbbb7801bbbb7801bbbb7801bbbb7801",
+                    "actor": self.user_alice,
+                    "duration": 0,
+                    "created_at": "2026-04-15T06:00:00Z",
+                    "updated_at": "2026-04-15T06:00:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/7801",
+                },
+                {
+                    "id": 7701,
+                    "run_number": 38,
+                    "workflow_id": "ci.yml",
+                    "title": "Superseded build",
+                    "status": "cancelled",
+                    "event": "push",
+                    "prettyref": "main",
+                    "head_branch": "main",
+                    "commit_sha": "aaaa7701aaaa7701aaaa7701aaaa7701aaaa7701",
+                    "actor": self.user_alice,
+                    "duration": 5_000_000_000,
+                    "created_at": "2026-04-15T05:00:00Z",
+                    "updated_at": "2026-04-15T05:00:05Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/7701",
+                },
             ],
         }
 
         self.run_jobs = {
+            7701: [
+                {"id": 9001, "name": "publish", "status": "skipped", "runs_on": ["ubuntu-latest"], "needs": []},
+            ],
             8501: [
                 {"id": 9501, "name": "deploy-staging", "status": "running", "runs_on": ["ubuntu-latest"], "needs": []},
                 {"id": 9502, "name": "smoke", "status": "waiting", "runs_on": ["ubuntu-latest"], "needs": ["deploy-staging"]},
@@ -620,6 +672,66 @@ def sort_items(items: list[dict], sort_param: str | None) -> list[dict]:
     else:
         out.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
     return out
+
+
+# Forgejo reports one status per run or job and filters on the same names.
+FORGEJO_STATUS_FILTERS = {
+    s: {s} for s in ("unknown", "waiting", "running", "success", "failure", "cancelled", "skipped", "blocked")
+}
+
+# Gitea (routers/api/v1/shared/action.go) accepts GitHub's names instead.
+GITEA_STATUS_FILTERS = {
+    "pending": {"blocked"},
+    "waiting": {"blocked"},
+    "requested": {"blocked"},
+    "action_required": {"blocked"},
+    "queued": {"waiting"},
+    "in_progress": {"running"},
+    "completed": {"success", "failure", "skipped", "cancelled"},
+    "success": {"success"},
+    "failure": {"failure"},
+    "skipped": {"skipped"},
+    "neutral": {"skipped"},
+    "cancelled": {"cancelled"},
+    "timed_out": {"cancelled"},
+}
+
+
+def gitea_status(status: str) -> dict:
+    active = {"waiting": "queued", "blocked": "pending", "running": "in_progress"}.get(status)
+    if active:
+        return {"status": active}
+    return {"status": "completed", "conclusion": status}
+
+
+def gitea_run(run: dict) -> dict:
+    return {
+        "id": run["id"],
+        "run_number": run["run_number"],
+        "display_title": run["title"],
+        "path": f"{run['workflow_id']}@refs/heads/{run['head_branch']}",
+        "event": run["event"],
+        "head_branch": run["head_branch"],
+        "head_sha": run["commit_sha"],
+        "actor": run["actor"],
+        "trigger_actor": run["actor"],
+        "created_at": run["created_at"],
+        "started_at": run["created_at"],
+        "completed_at": run["updated_at"],
+        "updated_at": run["updated_at"],
+        "html_url": run["html_url"],
+        **gitea_status(run["status"]),
+    }
+
+
+def gitea_job(job: dict) -> dict:
+    return {
+        "id": job["id"],
+        "name": job["name"],
+        "labels": job["runs_on"],
+        "runner_name": "mock-runner",
+        **gitea_status(job["status"]),
+    }
 
 
 def make_handler(state: MockState):
@@ -1151,13 +1263,25 @@ def make_handler(state: MockState):
                         self._send_json(404, {"message": "Not Found"})
                         return
                     runs = copy.deepcopy(state.runs.get(repo_path, []))
-                st_f = query.get("status", "").lower()
+                gitea = state.flavor == "gitea"
+                known = GITEA_STATUS_FILTERS if gitea else FORGEJO_STATUS_FILTERS
+                st_f = set()
+                for s in raw_qs.get("status", []):
+                    if s not in known:
+                        word = "invalid status" if gitea else "unknown status:"
+                        self._send_json(400, {"message": f"{word} {s}"})
+                        return
+                    st_f |= known[s]
                 ev_f = query.get("event", "").lower()
-                ref_f = query.get("ref", "").lower()
+                # Each server ignores the other's name for the ref filter.
+                if gitea:
+                    ref_f = f"refs/heads/{query['branch']}".lower() if query.get("branch") else ""
+                else:
+                    ref_f = query.get("ref", "").lower()
                 sha_f = query.get("head_sha", "").lower()
                 out = []
                 for r in runs:
-                    if st_f and r["status"].lower() != st_f:
+                    if st_f and r["status"] not in st_f:
                         continue
                     if ev_f and r["event"].lower() != ev_f:
                         continue
@@ -1167,7 +1291,7 @@ def make_handler(state: MockState):
                             continue
                     if sha_f and r["commit_sha"].lower() != sha_f:
                         continue
-                    out.append(r)
+                    out.append(gitea_run(r) if gitea else r)
                 self._send_json(200, {"total_count": len(out), "workflow_runs": out})
                 return
 
@@ -1187,7 +1311,7 @@ def make_handler(state: MockState):
                 with state.lock:
                     for r in state.runs.get(repo_path, []):
                         if r["id"] == rid:
-                            self._send_json(200, copy.deepcopy(r))
+                            self._send_json(200, gitea_run(r) if state.flavor == "gitea" else copy.deepcopy(r))
                             return
                 self._send_json(404, {"message": "Run not found"})
                 return
@@ -1198,6 +1322,8 @@ def make_handler(state: MockState):
                 rid = int(m_rjobs.group(1))
                 with state.lock:
                     jobs = copy.deepcopy(state.run_jobs.get(rid, []))
+                if state.flavor == "gitea":
+                    jobs = [gitea_job(j) for j in jobs]
                 self._send_json(200, {"total_count": len(jobs), "jobs": jobs})
                 return
 
@@ -1301,9 +1427,10 @@ def main():
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--version", default="17.0.3")
+    parser.add_argument("--flavor", choices=("forgejo", "gitea"), default="forgejo")
     args = parser.parse_args()
 
-    state = MockState(args.token, args.token_file, args.version)
+    state = MockState(args.token, args.token_file, args.version, args.flavor)
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
     state.seed(port)
