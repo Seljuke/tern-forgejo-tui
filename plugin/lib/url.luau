@@ -529,6 +529,8 @@ function M.strip_remote_images(md: string?): string
 		return ""
 	end
 	local text = string.gsub(md, "\r\n?", "\n")
+	-- Space to Lua's %s, but not to every Markdown reader.
+	text = string.gsub(text, "[\v\f]", " ")
 	if string.find(text, "![", 1, true) == nil and string.find(text, "<[AaHhIi]") == nil then
 		return text
 	end

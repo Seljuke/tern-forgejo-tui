@@ -565,9 +565,11 @@ class MockState:
                     [
                         ("comment", issue10_code),
                         ("review", "![](" + " " * 20000 + "unclosed"),
+                        ("commit_ref", f"~~~\n![note]({origin}/note.png)\n~~~"),
+                        ("comment", f"```\nx\n```\f\n```\n![form feed]({origin}/formfeed.png)"),
+                        # Last, as Tern loads no picture far below the window.
                         ("comment", "<a " * 20000 + "![" * 20000),
                         ("commit_ref", "<li>" * 20000 + "[" * 20000),
-                        ("commit_ref", f"~~~\n![note]({origin}/note.png)\n~~~"),
                         ("comment", "![\n~~~\n" + "~" * 60000 + "`"),
                         ("comment", "End of the hostile comments"),
                     ]
