@@ -1,0 +1,13 @@
+# Refreshing without a push keeps the diff already loaded.
+# stats: .hits["GET /pulls/101.diff"] == 2 and .hits["GET /pulls/101"] == 4
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#101']"
+plugins expect "Approve"
+key 2
+plugins expect "local tail_limit = 524288"
+key r
+wait 1000

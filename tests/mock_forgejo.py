@@ -62,7 +62,7 @@ Binary files a/assets/logo.bin and b/assets/logo.bin differ
 
 
 class MockState:
-    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo"):
+    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo", push_on_read: int = 0):
         self.lock = threading.Lock()
         self.token = token
         self.token_file = token_file
@@ -74,6 +74,9 @@ class MockState:
         self.requests: list[dict] = []
         self.image_leak_hits = 0
         self.refused_status_filters = 0
+        self.push_on_read = push_on_read
+        self.pr_101_reads = 0
+        self.outdated_run_queries = 0
         self.next_id = 5000
         self.port = 0
 
@@ -810,6 +813,27 @@ class MockState:
             },
         }
 
+    def push_to_pr_101(self):
+        """A commit, its run and a comment arrive on pull request 101."""
+        repo, sha = "alice/demo-repo", "dddd1011" * 5
+        pr = self.prs[repo][101]
+        pr["head"]["sha"] = sha
+        pr["updated_at"] = "2026-04-15T13:00:00Z"
+        pr["comments"] += 1
+        self.pr_diffs[(repo, 101)] = RAW_PR_101_DIFF.replace("local timeout = 30", "local timeout = 45")
+        self.timelines[(repo, 101)].append(
+            {
+                "id": 4199,
+                "type": "comment",
+                "body": "Raised the timeout again.",
+                "user": self.user_reviewer,
+                "created_at": "2026-04-15T13:00:00Z",
+            }
+        )
+        run = next(r for r in self.runs[repo] if r["id"] == 8001)
+        self.runs[repo].insert(0, {**run, "id": 8003, "run_number": 43, "commit_sha": sha})
+        self.run_jobs[8003] = [{"id": 9510, "name": "check-after-push", "status": "success", "runs_on": [], "needs": []}]
+
     def alloc_id(self) -> int:
         self.next_id += 1
         return self.next_id
@@ -957,6 +981,7 @@ def make_handler(state: MockState):
                     stats = {
                         "image_leak_hits": state.image_leak_hits,
                         "refused_status_filters": state.refused_status_filters,
+                        "outdated_run_queries": state.outdated_run_queries,
                         "request_count": len(state.requests),
                         # "GET /pulls/101" -> how often, for one repository and without the query.
                         "hits": Counter(
@@ -1203,6 +1228,10 @@ def make_handler(state: MockState):
                         self._send_json(404, {"message": "Pull request not found"})
                         return
                     if method == "GET":
+                        if num == 101:
+                            state.pr_101_reads += 1
+                            if state.pr_101_reads == state.push_on_read:
+                                state.push_to_pr_101()
                         self._send_json(200, copy.deepcopy(pr))
                         return
                     if method == "PATCH":
@@ -1461,6 +1490,9 @@ def make_handler(state: MockState):
                 else:
                     ref_f = query.get("ref", "").lower()
                 sha_f = query.get("head_sha", "").lower()
+                if state.push_on_read and state.pr_101_reads >= state.push_on_read:
+                    if sha_f == "aaaa1010" * 5:
+                        state.outdated_run_queries += 1
                 out = []
                 for r in runs:
                     if st_f and r["status"] not in st_f:
@@ -1615,9 +1647,10 @@ def main():
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--version", default="17.0.3")
     parser.add_argument("--flavor", choices=("forgejo", "gitea"), default="forgejo")
+    parser.add_argument("--push-on-read", type=int, default=0, help="read of pull request 101 that finds a new commit")
     args = parser.parse_args()
 
-    state = MockState(args.token, args.token_file, args.version, args.flavor)
+    state = MockState(args.token, args.token_file, args.version, args.flavor, args.push_on_read)
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
     state.seed(port)

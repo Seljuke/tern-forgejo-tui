@@ -186,6 +186,7 @@ local fetch_active_list: (state: any, cx: any) -> ()
 local fetch_list: (state: any, cx: any) -> ()
 local fetch_detail: (state: any, cx: any) -> ()
 local fetch_section: (state: any, cx: any, section: string) -> ()
+local fetch_waiting_sections: (state: any, cx: any, moved: boolean) -> ()
 local fetch_repo_actions: (state: any, cx: any) -> ()
 local fetch_action_section: (state: any, cx: any, section: string) -> ()
 local fetch_action_detail: (state: any, cx: any) -> ()
@@ -478,6 +479,9 @@ fetch_list = function(state: any, cx: any)
 	)
 end
 
+-- The section each tab of a pull request reads, all about its head commit.
+local TAB_SECTIONS = { changes = "diff_snapshot", commits = "commits", actions = "runs" }
+
 fetch_section = function(state: any, cx: any, section: string)
 	local d = state.detail
 	if d == nil then
@@ -489,6 +493,15 @@ fetch_section = function(state: any, cx: any, section: string)
 			d[section].status = "error"
 			d[section].error = perr
 		end
+		cx:render()
+		return
+	end
+
+	if d.pr.refreshing and (section == "diff_snapshot" or section == "commits" or section == "runs") then
+		if d[section].data == nil then
+			d[section].status = "loading"
+		end
+		d[section].waiting_for_pr = true
 		cx:render()
 		return
 	end
@@ -514,10 +527,13 @@ fetch_section = function(state: any, cx: any, section: string)
 			end
 			d.pr.refreshing = false
 			state.auth_source = auth.cached_source(profile.host)
+			local previous = d.pr.data
 			if err ~= nil or type(data) ~= "table" then
 				if d.pr.data == nil then
 					d.pr.status = "error"
 					d.pr.error = err or "Failed to load pull request."
+				else
+					fetch_waiting_sections(state, cx, false)
 				end
 				cx:render()
 				return
@@ -530,14 +546,9 @@ fetch_section = function(state: any, cx: any, section: string)
 			if type(data.head_sha) == "string" and data.head_sha ~= "" then
 				fetch_section(state, cx, "commit_status")
 			end
-			if d.diff_snapshot.waiting_for_pr then
-				d.diff_snapshot.waiting_for_pr = false
-				fetch_section(state, cx, "diff_snapshot")
-			end
-			if d.runs.waiting_for_pr then
-				d.runs.waiting_for_pr = false
-				fetch_section(state, cx, "runs")
-			end
+			local moved = previous ~= nil
+				and (previous.head_sha ~= data.head_sha or previous.base_sha ~= data.base_sha)
+			fetch_waiting_sections(state, cx, moved)
 			cx:render()
 		end)
 	elseif section == "reviews" then
@@ -601,10 +612,13 @@ fetch_section = function(state: any, cx: any, section: string)
 	elseif section == "diff_snapshot" then
 		local head_sha = if d.pr.data ~= nil then d.pr.data.head_sha else nil
 		local base_sha = if d.pr.data ~= nil then d.pr.data.base_sha else nil
-		if (type(head_sha) ~= "string" or head_sha == "") and d.pr.status == "loading" then
-			d.diff_snapshot.status = "loading"
-			d.diff_snapshot.waiting_for_pr = true
-			cx:render()
+		local loaded = d.diff_snapshot.data
+		if
+			loaded ~= nil
+			and loaded.can_inline_comment
+			and loaded.head_sha == head_sha
+			and loaded.base_sha == base_sha
+		then
 			return
 		end
 		begin_load(d.diff_snapshot)
@@ -653,12 +667,6 @@ fetch_section = function(state: any, cx: any, section: string)
 		end)
 	elseif section == "runs" then
 		local head_sha = if d.pr.data ~= nil then d.pr.data.head_sha else nil
-		if (type(head_sha) ~= "string" or head_sha == "") and d.pr.status == "loading" then
-			d.runs.status = "loading"
-			d.runs.waiting_for_pr = true
-			cx:render()
-			return
-		end
 		begin_load(d.runs)
 		forgejo.list_actions_runs(profile.host, repo_path, { head_sha = head_sha, page = 1, limit = 25 }, function(res, err)
 			if not is_current(state, profile.host, nil, req_id, "runs", "pr") then
@@ -737,6 +745,21 @@ fetch_section = function(state: any, cx: any, section: string)
 	end
 end
 
+-- Runs once the pull request is known. After a push (`moved`) the open tab reloads and the others are emptied,
+-- to load again when opened.
+fetch_waiting_sections = function(state: any, cx: any, moved: boolean)
+	local d = state.detail
+	for tab, section in TAB_SECTIONS do
+		if d[section].waiting_for_pr or (moved and d.tab == tab) then
+			d[section].waiting_for_pr = false
+			fetch_section(state, cx, section)
+		elseif moved then
+			d[section] = state_mod.new_section()
+			state.section_req_ids[section] = state_mod.next_req_id(state)
+		end
+	end
+end
+
 fetch_detail = function(state: any, cx: any)
 	local d = state.detail
 	if d == nil then
@@ -753,12 +776,8 @@ fetch_detail = function(state: any, cx: any)
 	fetch_section(state, cx, "pr")
 	fetch_section(state, cx, "reviews")
 	fetch_section(state, cx, "timeline")
-	if d.tab == "changes" then
-		fetch_section(state, cx, "diff_snapshot")
-	elseif d.tab == "commits" then
-		fetch_section(state, cx, "commits")
-	elseif d.tab == "actions" then
-		fetch_section(state, cx, "runs")
+	if TAB_SECTIONS[d.tab] ~= nil then
+		fetch_section(state, cx, TAB_SECTIONS[d.tab])
 	end
 	cx:render()
 end
