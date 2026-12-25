@@ -516,7 +516,7 @@ end
 -- A zero-width space inside "![" or "<img" leaves the text looking as written, but no longer an image.
 local function break_images(s: string): string
 	local out = string.gsub(s, "!%[", "!\u{200B}[")
-	out = string.gsub(out, "<([Ii][Mm][Gg])", "<\u{200B}%1")
+	out = string.gsub(out, "<([Ii][Mm][Gg])%f[^%w]", "<\u{200B}%1")
 	return out
 end
 

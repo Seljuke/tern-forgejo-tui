@@ -13,6 +13,7 @@ plugins expect "End of the hostile comments"
 plugins expect "Inline `![span](as-written.png)` and:"
 plugins expect "![block](as-written.png)"
 plugins expect "[image: after]("
+plugins expect "#include <imgui.h>"
 key s
 plugins expect "@reviewer1 ~~~"
 key s
