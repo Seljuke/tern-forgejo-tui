@@ -520,6 +520,17 @@ local function break_images(s: string): string
 	return out
 end
 
+-- Whether `line` contains `fence`, a run of one character. A plain search compares a long fence again at
+-- every position.
+local function holds_fence(line: string, fence: string): boolean
+	for run in string.gmatch(line, string.sub(fence, 1, 1) .. "+") do
+		if #run >= #fence then
+			return true
+		end
+	end
+	return false
+end
+
 -- Rewrites images as links and breaks every image opener left, so that no text makes Tern load a picture.
 -- Only code that every Markdown reader must see as code stays byte for byte. Where the reading could differ
 -- (code after raw HTML, math or an indented fence, a span after a link or an odd backtick, ...) `sure` is
@@ -605,7 +616,7 @@ function M.strip_remote_images(md: string?): string
 			then
 				fence = nil
 				para_sure = true
-			elseif string.find(line, fence, 1, true) ~= nil then
+			elseif sure and holds_fence(line, fence) then
 				-- Not a close for us, but Tern may see one: a Unicode space after the fence is enough.
 				sure = false
 			end
