@@ -1,4 +1,4 @@
-# The same on Gitea, which sends no Link header and short timeline pages with more behind them.
+# The same on Gitea, which sends no Link header and short or empty timeline pages with more behind them.
 # mock: --flavor gitea --version 29.0.0
 size 1280 1400
 ready

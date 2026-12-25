@@ -378,6 +378,7 @@ local function fetch_pages(
 	local query: { [string]: any } = if o.query ~= nil then table.clone(o.query) else {}
 	query.limit = PAGE_SIZE
 	local acc: { any } = {}
+	local after_empty = false
 	local function fetch_page(page: number)
 		query.page = page
 		M.request(host, "GET", api_path, { query = query }, function(data, meta, err)
@@ -394,12 +395,16 @@ local function fetch_pages(
 			local headers = if meta ~= nil then meta.headers else nil
 			local total = tonumber(get_header(headers, "x-total-count") or "")
 			local more = url.parse_link_header(get_header(headers, "link")).next_page ~= nil
-			if not more and #batch > 0 and total ~= nil then
+			local empty = #batch == 0
+			if not more and total ~= nil then
 				-- Gitea cuts timeline pages before it drops inline comments from them, then sends the length of
-				-- the rest as the total: only an empty page tells the end there.
-				more = #acc < total or (o.total_may_be_of_page == true and total == #batch)
+				-- the rest as the total: only two empty pages in a row tell the end there.
+				more = (not empty and #acc < total)
+					or (o.total_may_be_of_page == true and total == #batch and not (empty and after_empty))
 			end
-			if more and page < MAX_PAGINATION_PAGES then
+			after_empty = empty
+			-- An empty last page gets one more, so that the notice of missing items is right.
+			if more and (page < MAX_PAGINATION_PAGES or (empty and page == MAX_PAGINATION_PAGES)) then
 				fetch_page(page + 1)
 			else
 				cb(acc, more, nil)

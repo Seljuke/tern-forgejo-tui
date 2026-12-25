@@ -531,7 +531,7 @@ class MockState:
             ("alice/demo-repo", 100): [
                 {
                     "id": 4300 + i,
-                    "type": "code" if i % 5 == 0 else "comment",
+                    "type": "code" if i % 5 == 0 or 50 < i <= 100 else "comment",
                     "body": f"Remark {i}.",
                     "user": self.user_reviewer,
                     "created_at": "2026-04-09T10:00:00Z",
