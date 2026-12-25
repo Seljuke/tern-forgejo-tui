@@ -4,6 +4,7 @@
 
 local auth = require("./auth")
 local diff = require("./diff")
+local state_mod = require("./state")
 local url = require("./url")
 
 local M = {}
@@ -549,6 +550,11 @@ local function map_pr_sort(order_by: string?, dir: string?, is_pulls_endpoint: b
 	end
 end
 
+-- Bodies are made safe once, on arrival: the views draw them on every key and refresh.
+local function safe_body(raw: any): string
+	return url.strip_remote_images(tostring(raw.body or ""))
+end
+
 local function normalize_pr(raw: any, fallback_repo: string?): any
 	local pr_meta = if type(raw.pull_request) == "table" then raw.pull_request else nil
 	local head = if type(raw.head) == "table" then raw.head else nil
@@ -565,7 +571,7 @@ local function normalize_pr(raw: any, fallback_repo: string?): any
 		number = tonumber(raw.number) or 0,
 		repo_path = repo_path,
 		title = tostring(raw.title or ""),
-		body = tostring(raw.body or ""),
+		body = safe_body(raw),
 		state = tostring(raw.state or "open"),
 		merged = merged,
 		draft = draft,
@@ -763,6 +769,7 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 			local arr = copy_array(comments_data)
 			for _, c in arr do
 				if type(c) == "table" then
+					c.body = safe_body(c)
 					table.insert(all_comments, c)
 				end
 			end
@@ -865,24 +872,21 @@ local function fetch_timeline_paginated(
 					local ev_type = tostring(raw.type or "comment")
 					local body = tostring(raw.body or "")
 					local is_system = (ev_type ~= "comment" and not (ev_type == "review" and trim(body) ~= ""))
+					local note, note_is_rich
+					if is_system then
+						note, note_is_rich = url.format_system_note(state_mod.format_timeline_system_event(raw), host)
+					end
 					table.insert(acc, {
 						id = tonumber(raw.id) or 0,
 						type = ev_type,
 						is_system = is_system,
 						user = raw.user,
-						body = body,
+						body = if is_system then "" else safe_body(raw),
+						note = note,
+						note_is_rich = note_is_rich,
 						created_at = raw.created_at,
 						updated_at = raw.updated_at,
 						review_id = tonumber(raw.review_id),
-						label = raw.label,
-						assignee = raw.assignee,
-						removed_assignee = raw.removed_assignee,
-						old_title = raw.old_title,
-						new_title = raw.new_title,
-						ref_commit_sha = raw.ref_commit_sha,
-						old_ref = raw.old_ref,
-						new_ref = raw.new_ref,
-						milestone = raw.milestone,
 					})
 				end
 			end
@@ -1619,7 +1623,7 @@ local function normalize_issue(raw: any, fallback_repo: string?): any
 		number = tonumber(raw.number) or 0,
 		repo_path = url.extract_repo_path(raw) or fallback_repo or "",
 		title = tostring(raw.title or ""),
-		body = tostring(raw.body or ""),
+		body = safe_body(raw),
 		state = tostring(raw.state or "open"),
 		user = raw.user,
 		comments = tonumber(raw.comments) or 0,

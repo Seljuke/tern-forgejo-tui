@@ -452,7 +452,7 @@ function M.render_detail(state: any, _cx: any): { main: any, dock: any }
 		desc_body.p = desc_body.p or {}
 		desc_body.p.key = "empty_desc"
 	else
-		desc_body = ui.md(url.strip_remote_images(desc_raw), { run = false })
+		desc_body = ui.md(desc_raw, { run = false })
 		desc_body.p = desc_body.p or {}
 		desc_body.p.key = "desc_md"
 	end
@@ -509,7 +509,7 @@ function M.render_detail(state: any, _cx: any): { main: any, dock: any }
 				local ckey = if used_keys[base_key] then (base_key .. "_" .. tostring(idx)) else base_key
 				used_keys[ckey] = true
 				if ev.is_system then
-					table.insert(children, view_detail.render_system_event(ui, ev, ckey, idet.host, now_unix))
+					table.insert(children, view_detail.render_system_event(ui, ev, ckey, now_unix))
 				else
 					table.insert(children, view_detail.render_comment_card(ui, ev, ckey, now_unix))
 				end

@@ -64,8 +64,7 @@ function M.render_comment_card(
 	if comment.type == "review" then
 		table.insert(head_spans, ui.span(" · Review", "accent"))
 	end
-	local safe_md = url.strip_remote_images(tostring(comment.body or ""))
-	local md_node = ui.md(safe_md, { run = false })
+	local md_node = ui.md(comment.body, { run = false })
 	md_node.p = md_node.p or {}
 	md_node.p.key = "body"
 	return ui.node("card", {
@@ -164,8 +163,7 @@ function M.render_inline_thread_card(
 					})
 				)
 			end
-			local safe_md = url.strip_remote_images(tostring(c.body or ""))
-			local md_node = ui.md(safe_md, { run = false })
+			local md_node = ui.md(c.body, { run = false })
 			md_node.p = md_node.p or {}
 			md_node.p.key = "c_" .. tostring(c.id or idx)
 			table.insert(card_children, md_node)
@@ -182,16 +180,15 @@ function M.render_inline_thread_card(
 	}, card_children)
 end
 
-function M.render_system_event(ui: any, ev: any, ckey: string, host: string?, now_unix: number): any
+function M.render_system_event(ui: any, ev: any, ckey: string, now_unix: number): any
 	local na = if type(ev) == "table" and type(ev.user) == "table"
 		then ("@" .. tostring(ev.user.login or ev.user.username or "system"))
 		else "system"
-	local raw_text = state_mod.format_timeline_system_event(ev)
 	local age_txt = if type(ev) == "table" then url.format_age(ev.created_at, now_unix) else ""
 	local age_suffix = if age_txt ~= "" then (" · " .. age_txt) else ""
-	local formatted, is_rich = url.format_system_note(raw_text, host)
+	local formatted = ev.note
 
-	if not is_rich then
+	if not ev.note_is_rich then
 		return ui.node("row", { key = ckey, role = "forgejo.system-note", gap = "xs" }, {
 			ui.text({
 				ui.span(na .. " ", "muted"),
@@ -295,7 +292,7 @@ local function render_overview_tab(ui: any, state: any, d: any, pr: any, now_uni
 		})
 	)
 
-	-- Description card (safe Markdown: strip_remote_images + run = false)
+	-- Description card (safe Markdown: body sanitized on arrival + run = false)
 	local desc_raw = tostring(pr.body or "")
 	local desc_body: any
 	if desc_raw == "" then
@@ -303,7 +300,7 @@ local function render_overview_tab(ui: any, state: any, d: any, pr: any, now_uni
 		desc_body.p = desc_body.p or {}
 		desc_body.p.key = "empty_desc"
 	else
-		desc_body = ui.md(url.strip_remote_images(desc_raw), { run = false })
+		desc_body = ui.md(desc_raw, { run = false })
 		desc_body.p = desc_body.p or {}
 		desc_body.p.key = "desc_md"
 	end
@@ -401,7 +398,7 @@ local function render_overview_tab(ui: any, state: any, d: any, pr: any, now_uni
 			local ckey = if used_keys[base_key] then (base_key .. "_" .. tostring(idx)) else base_key
 			used_keys[ckey] = true
 			if e.kind == "system" then
-				table.insert(children, M.render_system_event(ui, e.item, ckey, d.host, now_unix))
+				table.insert(children, M.render_system_event(ui, e.item, ckey, now_unix))
 			elseif e.kind == "inline" then
 				table.insert(
 					children,

@@ -1,0 +1,15 @@
+# Description, comments, inline review comments and system events of a pull request.
+# stats: .image_leak_hits == 0
+size 1280 2400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#101']"
+plugins expect "[image: leak]("
+plugins expect "[image: status-badge]("
+plugins expect "Looks good overall"
+plugins expect "Check timeout handling here."
+key s
+plugins expect "added label `ci`"
+plugins expect "assigned @alice"
