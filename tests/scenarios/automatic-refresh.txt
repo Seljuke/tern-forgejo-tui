@@ -1,0 +1,12 @@
+# With nothing new, an automatic refresh reads the pull request and its checks only.
+# stats: .hits["GET /pulls/101"] == 8 and .hits["GET /pulls/101/reviews"] == 2 and .hits["GET /pulls/101/commits"] == 2
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#101']"
+plugins expect "Approve"
+key 3
+plugins expect "Handle UTF-8 boundary"
+wait 365000

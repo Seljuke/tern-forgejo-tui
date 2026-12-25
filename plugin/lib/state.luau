@@ -518,6 +518,8 @@ function M.new_detail(host: string, repo_path: string, number: number, tab: stri
 		commits = M.new_section(),
 		runs = M.new_section(),
 		jobs = M.new_section(),
+		loaded_stamp = nil,
+		reload_needed = false,
 		selected_file_key = nil,
 		selected_commit_sha = nil,
 		selected_run_id = nil,

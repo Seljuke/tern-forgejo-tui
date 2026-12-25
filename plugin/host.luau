@@ -185,7 +185,7 @@ end
 local fetch_active_list: (state: any, cx: any) -> ()
 local fetch_list: (state: any, cx: any) -> ()
 local fetch_detail: (state: any, cx: any) -> ()
-local fetch_section: (state: any, cx: any, section: string) -> ()
+local fetch_section: (state: any, cx: any, section: string, load: ("full" | "tick")?) -> ()
 local fetch_waiting_sections: (state: any, cx: any, moved: boolean) -> ()
 local fetch_repo_actions: (state: any, cx: any) -> ()
 local fetch_action_section: (state: any, cx: any, section: string) -> ()
@@ -218,7 +218,7 @@ arm_refresh_timer = function(state: any, cx: any)
 		if state.overlay == nil and state.focused_field == nil and state.mutating == nil then
 			if state.page_mode == "pr_detail" and state.detail ~= nil then
 				if state.detail.pr.status ~= "loading" then
-					fetch_detail(state, cx)
+					fetch_section(state, cx, "pr", "tick")
 				end
 			elseif state.page_mode == "action_detail" and state.action_detail ~= nil then
 				if state.action_detail.run.status ~= "loading" then
@@ -482,7 +482,7 @@ end
 -- The section each tab of a pull request reads, all about its head commit.
 local TAB_SECTIONS = { changes = "diff_snapshot", commits = "commits", actions = "runs" }
 
-fetch_section = function(state: any, cx: any, section: string)
+fetch_section = function(state: any, cx: any, section: string, load: ("full" | "tick")?)
 	local d = state.detail
 	if d == nil then
 		return
@@ -548,6 +548,27 @@ fetch_section = function(state: any, cx: any, section: string)
 			end
 			local moved = previous ~= nil
 				and (previous.head_sha ~= data.head_sha or previous.base_sha ~= data.base_sha)
+			-- New comments, reviews and events all move updated_at, though only to the second.
+			local stamp = table.concat({
+				tostring(data.updated_at),
+				tostring(data.head_sha),
+				tostring(data.comments),
+				tostring(data.review_comments),
+			}, " ")
+			if load == "tick" then
+				-- Runs progress without touching the pull request.
+				if d.tab == "actions" or (d.reload_needed and TAB_SECTIONS[d.tab] ~= nil) then
+					d[TAB_SECTIONS[d.tab]].waiting_for_pr = true
+				end
+				if d.reload_needed or stamp ~= d.loaded_stamp then
+					d.reload_needed = false
+					fetch_section(state, cx, "reviews")
+					fetch_section(state, cx, "timeline")
+				end
+			end
+			if load ~= nil then
+				d.loaded_stamp = stamp
+			end
 			fetch_waiting_sections(state, cx, moved)
 			cx:render()
 		end)
@@ -558,6 +579,9 @@ fetch_section = function(state: any, cx: any, section: string)
 				return
 			end
 			d.reviews.refreshing = false
+			if err ~= nil or data.failed then
+				d.reload_needed = true
+			end
 			if err ~= nil then
 				if d.reviews.data == nil then
 					d.reviews.status = "error"
@@ -576,6 +600,9 @@ fetch_section = function(state: any, cx: any, section: string)
 				return
 			end
 			d.timeline.refreshing = false
+			if err ~= nil or data.failed then
+				d.reload_needed = true
+			end
 			if err ~= nil then
 				if d.timeline.data == nil then
 					d.timeline.status = "error"
@@ -628,6 +655,7 @@ fetch_section = function(state: any, cx: any, section: string)
 			end
 			d.diff_snapshot.refreshing = false
 			if err ~= nil or data == nil then
+				d.reload_needed = true
 				if d.diff_snapshot.data == nil then
 					d.diff_snapshot.status = "error"
 					d.diff_snapshot.error = err or "Failed to load diff."
@@ -654,6 +682,9 @@ fetch_section = function(state: any, cx: any, section: string)
 				return
 			end
 			d.commits.refreshing = false
+			if err ~= nil or data.failed then
+				d.reload_needed = true
+			end
 			if err ~= nil then
 				if d.commits.data == nil then
 					d.commits.status = "error"
@@ -773,7 +804,8 @@ fetch_detail = function(state: any, cx: any)
 		return
 	end
 	state.detail_req_id = state_mod.next_req_id(state)
-	fetch_section(state, cx, "pr")
+	d.reload_needed = false
+	fetch_section(state, cx, "pr", "full")
 	fetch_section(state, cx, "reviews")
 	fetch_section(state, cx, "timeline")
 	if TAB_SECTIONS[d.tab] ~= nil then

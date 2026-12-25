@@ -62,7 +62,7 @@ Binary files a/assets/logo.bin and b/assets/logo.bin differ
 
 
 class MockState:
-    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo", push_on_read: int = 0):
+    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo", push_on_read: int = 0, fail_once: str = ""):
         self.lock = threading.Lock()
         self.token = token
         self.token_file = token_file
@@ -76,6 +76,7 @@ class MockState:
         self.refused_status_filters = 0
         self.push_on_read = push_on_read
         self.pr_101_reads = 0
+        self.fail_once = fail_once
         self.outdated_run_queries = 0
         self.next_id = 5000
         self.port = 0
@@ -1164,6 +1165,14 @@ def make_handler(state: MockState):
             repo_path = f"{unquote(m.group(1))}/{unquote(m.group(2))}"
             sub = m.group(3)
 
+            with state.lock:
+                fail = state.fail_once != "" and sub == state.fail_once
+                if fail:
+                    state.fail_once = ""
+            if fail:
+                self._send_json(500, {"message": "Injected failure"})
+                return
+
             if repo_path not in state.repos or repo_path == "other/gone-repo":
                 self._send_json(404, {"message": "Repository not found"})
                 return
@@ -1648,9 +1657,10 @@ def main():
     parser.add_argument("--version", default="17.0.3")
     parser.add_argument("--flavor", choices=("forgejo", "gitea"), default="forgejo")
     parser.add_argument("--push-on-read", type=int, default=0, help="read of pull request 101 that finds a new commit")
+    parser.add_argument("--fail-once", default="", help="repository route whose first request gets a 500")
     args = parser.parse_args()
 
-    state = MockState(args.token, args.token_file, args.version, args.flavor, args.push_on_read)
+    state = MockState(args.token, args.token_file, args.version, args.flavor, args.push_on_read, args.fail_once)
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
     state.seed(port)

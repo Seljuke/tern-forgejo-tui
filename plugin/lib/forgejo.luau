@@ -366,7 +366,8 @@ local function parse_pagination(headers: { [string]: string }?, page: number, li
 	return next_page, prev_page, total, total_pages
 end
 
--- Reads a list page after page. Calls back with all items read and whether some are missing.
+-- Reads a list page after page. Calls back with all items read and whether some are missing; when a page
+-- after the first fails, with both the items before it and the error.
 local function fetch_pages(
 	host: string,
 	api_path: string,
@@ -606,6 +607,7 @@ local function normalize_pr(raw: any, fallback_repo: string?): any
 		head_sha = if head ~= nil and type(head.sha) == "string" then head.sha else nil,
 		base_sha = if base ~= nil and type(base.sha) == "string" then base.sha else nil,
 		comments = tonumber(raw.comments) or 0,
+		review_comments = tonumber(raw.review_comments) or 0,
 		created_at = raw.created_at,
 		updated_at = raw.updated_at,
 		merged_at = raw.merged_at or (if pr_meta ~= nil then pr_meta.merged_at else nil),
@@ -769,6 +771,7 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 			cb(nil, err)
 			return
 		end
+		local failed = err ~= nil
 		local reviews_with_comments: { any } = {}
 		for _, r in reviews do
 			if type(r) == "table" and tonumber(r.id) ~= nil and (tonumber(r.comments_count) or 0) > 0 then
@@ -781,7 +784,7 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 		end
 
 		if #reviews_with_comments == 0 then
-			cb({ reviews = reviews, inline_threads = {}, incomplete = incomplete }, nil)
+			cb({ reviews = reviews, inline_threads = {}, incomplete = incomplete, failed = failed }, nil)
 			return
 		end
 
@@ -847,7 +850,7 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 				return ta < tb
 			end)
 
-			cb({ reviews = reviews, inline_threads = thread_list, incomplete = incomplete }, nil)
+			cb({ reviews = reviews, inline_threads = thread_list, incomplete = incomplete, failed = failed }, nil)
 		end
 
 		-- A few at a time: Tern runs at most 16 fetches at once, for all plugins together.
@@ -866,6 +869,7 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 				function(cdata, _cmeta, cerr)
 					if cerr ~= nil then
 						incomplete = true
+						failed = true
 					end
 					finish_one(cdata)
 					fetch_next()
@@ -920,7 +924,7 @@ local function fetch_timeline(
 				})
 			end
 		end
-		cb({ items = acc, has_more = has_more }, nil)
+		cb({ items = acc, has_more = has_more, failed = err ~= nil }, nil)
 	end)
 end
 
@@ -1079,7 +1083,7 @@ function M.get_pr_commits(host: string, repo_path: string, number: number, cb: (
 				})
 			end
 		end
-		cb({ items = out, has_more = has_more }, nil)
+		cb({ items = out, has_more = has_more, failed = err ~= nil }, nil)
 	end)
 end
 
