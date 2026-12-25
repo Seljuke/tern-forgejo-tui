@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Headless regression scenarios for tern-forgejo-tui (no window, no daemon).
 # Runs each tests/scenarios/*.txt with `tern plugin test` against its own mock server.
-# A scenario's "# mock: ..." line holds extra tests/mock_forgejo.py arguments.
+# A scenario's "# mock: ..." line holds extra tests/mock_forgejo.py arguments, and its
+# "# stats: ..." line a jq condition on the mock's /__stats once the scenario has run
+# (twice, in light and dark: two plugin loads against one mock).
 
 set -euo pipefail
 
@@ -49,6 +51,11 @@ for scenario in "$@"; do
 		TERN_FORGEJO_MOCK_ORIGIN="http://127.0.0.1:$(tr -d '\r\n' <"$port_file")" \
 		TERN_FORGEJO_MOCK_TOKEN="mock-token-v1" \
 		"$TERN_BIN" plugin test "$REPO_ROOT" "$scenario" --out "${SHOT_DIR:-$SANDBOX/shots}" || FAILED=1
+	want=$(sed -n 's/^# stats: //p' "$scenario")
+	if [ -n "$want" ]; then
+		stats=$(curl -fsS "http://127.0.0.1:$(tr -d '\r\n' <"$port_file")/__stats")
+		jq -e "$want" <<<"$stats" >/dev/null || { echo "error: $scenario: stats $stats, expected $want" >&2; FAILED=1; }
+	fi
 	stop_mock
 done
 exit $FAILED

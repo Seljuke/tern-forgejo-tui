@@ -35,6 +35,7 @@ export type Meta = {
 }
 
 local version_cache: { [string]: ServerVersion } = {}
+local gitea_status_names: { [string]: boolean } = {} -- hosts that only took Gitea's Actions status filters
 local repo_cache: { [string]: any } = {}
 
 local function trim(s: string?): string
@@ -1315,6 +1316,13 @@ function M.list_actions_tasks(
 	end)
 end
 
+-- Forgejo and Gitea name unfinished statuses differently, and each answers 400 to the other's names.
+-- Gitea does know "waiting", but leaves queued runs out of it: "blocked" is what makes it refuse the list.
+local STATUS_QUERIES: { [string]: { forgejo: { string }, gitea: { string } } } = {
+	running = { forgejo = { "running" }, gitea = { "in_progress" } },
+	waiting = { forgejo = { "waiting", "blocked" }, gitea = { "queued", "pending" } },
+}
+
 function M.list_actions_runs(
 	host: string,
 	repo_path: string,
@@ -1339,7 +1347,11 @@ function M.list_actions_runs(
 		page = page,
 		limit = limit,
 	}
-	if type(p.status) == "string" and p.status ~= "" and p.status ~= "all" then
+	local status_query = if type(p.status) == "string" then STATUS_QUERIES[p.status] else nil
+	local canon = url.canonical_host(host) or host
+	if status_query ~= nil then
+		query.status = if gitea_status_names[canon] then status_query.gitea else status_query.forgejo
+	elseif type(p.status) == "string" and p.status ~= "" and p.status ~= "all" then
 		query.status = p.status
 	end
 	if type(p.event) == "string" and p.event ~= "" and p.event ~= "all" then
@@ -1347,13 +1359,25 @@ function M.list_actions_runs(
 	end
 	local norm_ref = normalize_ref_query(p.ref)
 	if norm_ref ~= nil then
+		-- Forgejo filters by full `ref`, Gitea by `branch`; each ignores the other parameter.
 		query.ref = norm_ref
+		query.branch = string.gsub(norm_ref, "^refs/heads/", "")
 	end
 	if type(p.head_sha) == "string" and p.head_sha ~= "" then
 		query.head_sha = p.head_sha
 	end
 
-	M.request(host, "GET", prefix .. "/actions/runs", { query = query }, function(data, meta, err, status)
+	local function on_runs(data: any?, meta: Meta?, err: string?, status: number?)
+		if status == 400 and status_query ~= nil and query.status ~= status_query.gitea then
+			query.status = status_query.gitea
+			M.request(host, "GET", prefix .. "/actions/runs", { query = query }, function(d2, m2, e2, s2)
+				if e2 == nil then
+					gitea_status_names[canon] = true
+				end
+				on_runs(d2, m2, e2, s2)
+			end)
+			return
+		end
 		if status == 404 or status == 501 then
 			M.mark_actions_runs_unsupported(host)
 			M.list_actions_tasks(host, repo_path, params, cb)
@@ -1391,7 +1415,8 @@ function M.list_actions_runs(
 			total_pages = total_pages,
 			legacy_tasks = false,
 		}, nil)
-	end)
+	end
+	M.request(host, "GET", prefix .. "/actions/runs", { query = query }, on_runs)
 end
 
 function M.get_action_run(host: string, repo_path: string, run_id: number, cb: (any?, string?) -> ())

@@ -48,10 +48,13 @@ function M.build_query(params: { [string]: any }?): string
 	end
 	table.sort(keys)
 	local parts = table.create(#keys)
-	for i, k in keys do
+	for _, k in keys do
 		local v = params[k]
-		local sv = if type(v) == "boolean" then (if v then "true" else "false") else tostring(v)
-		parts[i] = M.encode_component(k) .. "=" .. M.encode_component(sv)
+		-- A list repeats its key: { status = { "a", "b" } } -> status=a&status=b
+		for _, item in if type(v) == "table" then v else { v } do
+			local sv = if type(item) == "boolean" then (if item then "true" else "false") else tostring(item)
+			table.insert(parts, M.encode_component(k) .. "=" .. M.encode_component(sv))
+		end
 	end
 	return table.concat(parts, "&")
 end

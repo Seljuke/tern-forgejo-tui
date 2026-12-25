@@ -72,6 +72,7 @@ class MockState:
         self.delay_once: dict | None = None
         self.requests: list[dict] = []
         self.image_leak_hits = 0
+        self.refused_status_filters = 0
         self.next_id = 5000
         self.port = 0
 
@@ -788,6 +789,7 @@ def make_handler(state: MockState):
                 with state.lock:
                     stats = {
                         "image_leak_hits": state.image_leak_hits,
+                        "refused_status_filters": state.refused_status_filters,
                         "request_count": len(state.requests),
                         "version": state.version,
                         "token_gen": state.token_gen,
@@ -1268,6 +1270,8 @@ def make_handler(state: MockState):
                 st_f = set()
                 for s in raw_qs.get("status", []):
                     if s not in known:
+                        with state.lock:
+                            state.refused_status_filters += 1
                         word = "invalid status" if gitea else "unknown status:"
                         self._send_json(400, {"message": f"{word} {s}"})
                         return

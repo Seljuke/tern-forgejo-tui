@@ -1,0 +1,23 @@
+# Gitea names statuses like GitHub and filters by `branch`, not `ref`.
+# mock: --flavor gitea --version 29.0.0
+# stats: .refused_status_filters == 2
+size 1280 860
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+key Tab
+plugins expect "Deploy staging"
+key 2
+expect-node "[data-id='main.action_table']:not(:has([data-key='8002'])) [data-key='8501']"
+key 5
+expect-node "[data-id='main.action_table']:not(:has([data-key='8002'])) [data-key='7901']"
+expect-node "[data-id='main.action_table']:not(:has([data-key='8002'])) [data-key='7801']"
+key 1
+plugins expect "PR stress test"
+key /
+type "release/v1"
+key Enter
+expect-node "[data-id='main.action_table']:not(:has([data-key='8002'])) [data-key='8501']"
+key 2
+expect-node "[data-id='main.action_table']:not(:has([data-key='8002'])) [data-key='8501']"
