@@ -605,6 +605,9 @@ function M.strip_remote_images(md: string?): string
 			then
 				fence = nil
 				para_sure = true
+			elseif string.find(line, fence, 1, true) ~= nil then
+				-- Not a close for us, but Tern may see one: a Unicode space after the fence is enough.
+				sure = false
 			end
 		else
 			local indent, run = string.match(line, "^([%s>]*)(```+)[^`]*$")
