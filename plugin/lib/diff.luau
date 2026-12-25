@@ -1,6 +1,8 @@
 --!strict
 -- Two-counter unified diff hunk parser and multi-file unified diff splitter with bounded cost.
 
+local url = require("./url")
+
 local M = {}
 
 M.MAX_DIFF_BYTES = 262144
@@ -18,10 +20,7 @@ export type DiffLine = {
 local function trunc72(text: string): string
 	local clean = string.gsub(text, "\r$", "")
 	clean = string.gsub(clean, "\t", "  ")
-	if #clean <= 72 then
-		return clean
-	end
-	return string.sub(clean, 1, 71) .. "…"
+	return url.truncate(clean, 72)
 end
 
 function M.parse_stats(diff_text: string?): (number, number)

@@ -2098,10 +2098,7 @@ tern.block.define("forgejo", {
 				return "#" .. tostring(d.number) .. " · Error"
 			elseif d.pr.status == "ok" and type(d.pr.data) == "table" then
 				local full = "#" .. tostring(d.number) .. " · " .. tostring(d.pr.data.title or "")
-				if #full > 48 then
-					return string.sub(full, 1, 47) .. "…"
-				end
-				return full
+				return url.truncate(full, 48)
 			end
 			return "#" .. tostring(d.number) .. " · Loading…"
 		elseif state.page_mode == "action_detail" and state.action_detail ~= nil then
@@ -2118,10 +2115,7 @@ tern.block.define("forgejo", {
 				return "#" .. tostring(idet.number) .. " · Error"
 			elseif idet.issue.status == "ok" and type(idet.issue.data) == "table" then
 				local full = "#" .. tostring(idet.number) .. " · " .. tostring(idet.issue.data.title or "")
-				if #full > 48 then
-					return string.sub(full, 1, 47) .. "…"
-				end
-				return full
+				return url.truncate(full, 48)
 			end
 			return "#" .. tostring(idet.number) .. " · Loading…"
 		end

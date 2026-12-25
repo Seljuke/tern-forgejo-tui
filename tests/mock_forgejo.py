@@ -176,6 +176,35 @@ class MockState:
 
         self.prs = {
             "alice/demo-repo": {
+                100: {
+                    "id": 1000,
+                    "number": 100,
+                    # Byte 47 of "#100 · <title>" falls inside the last é.
+                    "title": "Détection des fichiers binaires, répétée",
+                    "body": "Changes a text file that mentions binary patches.",
+                    "state": "open",
+                    "merged": False,
+                    "draft": False,
+                    "mergeable": True,
+                    "user": self.user_reviewer,
+                    "assignees": [],
+                    "requested_reviewers": [],
+                    "labels": [],
+                    "head": {
+                        "ref": "feat/binary-check",
+                        "sha": "1111100011111000111110001111100011111000",
+                        "repo": self.repos["alice/demo-repo"],
+                    },
+                    "base": {
+                        "ref": "main",
+                        "sha": "bbbb0000bbbb0000bbbb0000bbbb0000bbbb0000",
+                        "repo": self.repos["alice/demo-repo"],
+                    },
+                    "comments": 0,
+                    "created_at": "2026-04-08T10:00:00Z",
+                    "updated_at": "2026-04-14T10:00:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/pulls/100",
+                },
                 101: {
                     "id": 1001,
                     "number": 101,
@@ -294,6 +323,11 @@ class MockState:
         }
 
         self.pr_files = {
+            ("alice/demo-repo", 100): [
+                {"filename": "src/diff.luau", "status": "modified", "additions": 2, "deletions": 0},
+                {"filename": "assets/logo.bin", "status": "modified", "additions": 0, "deletions": 0},
+                {"filename": "assets/icon.bin", "status": "modified", "additions": 0, "deletions": 0},
+            ],
             ("alice/demo-repo", 101): [
                 {"filename": "src/app.luau", "status": "modified", "additions": 3, "deletions": 1},
                 {"filename": "src/new.luau", "status": "added", "additions": 4, "deletions": 0},
@@ -315,6 +349,20 @@ class MockState:
             ],
         }
         self.pr_diffs = {
+            ("alice/demo-repo", 100): (
+                "diff --git a/src/diff.luau b/src/diff.luau\n"
+                "--- a/src/diff.luau\n"
+                "+++ b/src/diff.luau\n"
+                "@@ -1 +1,3 @@\n"
+                " local M = {}\n"
+                '+M.TEXT_MARK = "Binary files "\n'
+                '+M.PATCH_MARK = "GIT binary patch"\n'
+                "diff --git a/assets/logo.bin b/assets/logo.bin\n"
+                "Binary files a/assets/logo.bin and b/assets/logo.bin differ\n"
+                "diff --git a/assets/icon.bin b/assets/icon.bin\n"
+                "GIT binary patch\n"
+                "literal 1\nIcmZPo000310RR91\n\nliteral 1\nIcmZPo000310RR91\n\n"
+            ),
             ("alice/demo-repo", 101): RAW_PR_101_DIFF,
             ("alice/demo-repo", 102): (
                 "diff --git a/README.md b/README.md\n"

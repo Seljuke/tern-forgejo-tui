@@ -50,7 +50,11 @@ for scenario in "$@"; do
 	TERN_FORGEJO_MOCK_HOST="forgejo.mock.local" \
 		TERN_FORGEJO_MOCK_ORIGIN="http://127.0.0.1:$(tr -d '\r\n' <"$port_file")" \
 		TERN_FORGEJO_MOCK_TOKEN="mock-token-v1" \
-		"$TERN_BIN" plugin test "$REPO_ROOT" "$scenario" --out "${SHOT_DIR:-$SANDBOX/shots}" || FAILED=1
+		"$TERN_BIN" plugin test "$REPO_ROOT" "$scenario" --out "${SHOT_DIR:-$SANDBOX/shots}" 2>&1 | tee "$SANDBOX/run.log" || FAILED=1
+	if grep -qE 'plugin handler failed|hook exceeded its budget' "$SANDBOX/run.log"; then
+		echo "error: $scenario: the plugin raised errors" >&2
+		FAILED=1
+	fi
 	want=$(sed -n 's/^# stats: //p' "$scenario")
 	if [ -n "$want" ]; then
 		stats=$(curl -fsS "http://127.0.0.1:$(tr -d '\r\n' <"$port_file")/__stats")

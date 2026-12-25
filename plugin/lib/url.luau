@@ -378,6 +378,18 @@ function M.trim(s: string?): string
 end
 local trim = M.trim
 
+-- A string over `max` bytes keeps less than `max` plus "…", never cut inside a UTF-8 character.
+function M.truncate(s: string, max: number): string
+	if #s <= max then
+		return s
+	end
+	local cut = max - 1
+	while cut > 0 and bit32.band(string.byte(s, cut + 1), 0xC0) == 0x80 do
+		cut -= 1
+	end
+	return string.sub(s, 1, cut) .. "…"
+end
+
 local function extract_html_attr(attrs: string, name_pat: string): string?
 	return string.match(attrs, name_pat .. '%s*=%s*"([^"]*)"')
 		or string.match(attrs, name_pat .. "%s*=%s*'([^']*)'")

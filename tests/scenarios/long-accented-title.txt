@@ -1,0 +1,9 @@
+# The tab title is cut at 47 bytes, here inside a two-byte character. A bad cut raises on every render.
+size 1280 860
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#100']"
+plugins expect "mentions binary patches"
+wait 500
