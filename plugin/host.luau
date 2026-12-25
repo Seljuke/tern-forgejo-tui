@@ -643,6 +643,7 @@ fetch_section = function(state: any, cx: any, section: string, load: ("full" | "
 		if
 			loaded ~= nil
 			and loaded.can_inline_comment
+			and not loaded.truncated
 			and loaded.head_sha == head_sha
 			and loaded.base_sha == base_sha
 		then

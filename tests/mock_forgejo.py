@@ -361,6 +361,9 @@ class MockState:
                 {"filename": "README.md", "status": "modified", "additions": 1, "deletions": 0},
             ],
         }
+        self.pr_files[("alice/demo-repo", 100)] += [
+            {"filename": f"data/part-{i:03}.bin", "status": "modified", "additions": 0, "deletions": 0} for i in range(1, 109)
+        ]
         self.pr_diffs = {
             ("alice/demo-repo", 100): (
                 "diff --git a/src/diff.luau b/src/diff.luau\n"
@@ -1170,7 +1173,7 @@ def make_handler(state: MockState):
             sub = m.group(3)
 
             with state.lock:
-                fail = state.fail_once != "" and sub == state.fail_once
+                fail = state.fail_once != "" and state.fail_once in (sub, f"{sub}?page={query.get('page')}")
                 if fail:
                     state.fail_once = ""
             if fail:
@@ -1263,7 +1266,10 @@ def make_handler(state: MockState):
             if m_files and method == "GET":
                 num = int(m_files.group(1))
                 files = state.pr_files.get((repo_path, num), [])
-                self._send_json(200, files, {"X-HasMore": "false"})
+                limit = int(query.get("limit", 50))
+                start = (int(query.get("page", 1)) - 1) * limit
+                has_more = start + limit < len(files)
+                self._send_json(200, files[start : start + limit], {"X-HasMore": str(has_more).lower()})
                 return
 
             # PR commits

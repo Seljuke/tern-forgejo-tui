@@ -1,0 +1,14 @@
+# A refresh asks again for the changed files that failed to load.
+# mock: --fail-once /pulls/100/files?page=2
+# stats: .hits["GET /pulls/100/files"] == 6
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#100']"
+plugins expect "Approve"
+key 2
+expect-node "[data-id^='main'] .sf-diff"
+key r
+wait 5000
