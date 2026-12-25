@@ -1,0 +1,14 @@
+# A text diff that mentions Git's binary markers is still a text diff.
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#100']"
+plugins expect "mentions binary patches"
+key 2
+expect-node "[data-id^='main'] .sf-diff"
+key j
+plugins expect "Diff preview is not available for binary files."
+key j
+plugins expect "Diff preview is not available for binary files."

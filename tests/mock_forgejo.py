@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -61,16 +62,23 @@ Binary files a/assets/logo.bin and b/assets/logo.bin differ
 
 
 class MockState:
-    def __init__(self, token: str, token_file: str | None, version: str):
+    def __init__(self, token: str, token_file: str | None, version: str, flavor: str = "forgejo", push_on_read: int = 0, fail_once: str = "", edit_on_read: int = 0):
         self.lock = threading.Lock()
         self.token = token
         self.token_file = token_file
         self.token_gen = 1
         self.version = version
+        self.flavor = flavor
         self.fail_401_remaining = 0
         self.delay_once: dict | None = None
         self.requests: list[dict] = []
         self.image_leak_hits = 0
+        self.refused_status_filters = 0
+        self.push_on_read = push_on_read
+        self.pr_101_reads = 0
+        self.fail_once = fail_once
+        self.edit_on_read = edit_on_read
+        self.outdated_run_queries = 0
         self.next_id = 5000
         self.port = 0
 
@@ -115,6 +123,14 @@ class MockState:
                 "has_actions": True,
                 "has_issues": True,
             },
+        }
+
+        # The search still lists this one, every other route answers 404.
+        self.repos["other/gone-repo"] = {
+            "id": 503,
+            "name": "gone-repo",
+            "full_name": "other/gone-repo",
+            "description": "Deleted repository",
         }
 
         self.labels = {
@@ -174,6 +190,35 @@ class MockState:
 
         self.prs = {
             "alice/demo-repo": {
+                100: {
+                    "id": 1000,
+                    "number": 100,
+                    # Byte 47 of "#100 · <title>" falls inside the last é.
+                    "title": "Détection des fichiers binaires, répétée",
+                    "body": "Changes a text file that mentions binary patches.",
+                    "state": "open",
+                    "merged": False,
+                    "draft": False,
+                    "mergeable": True,
+                    "user": self.user_reviewer,
+                    "assignees": [],
+                    "requested_reviewers": [],
+                    "labels": [],
+                    "head": {
+                        "ref": "feat/binary-check",
+                        "sha": "1111100011111000111110001111100011111000",
+                        "repo": self.repos["alice/demo-repo"],
+                    },
+                    "base": {
+                        "ref": "main",
+                        "sha": "bbbb0000bbbb0000bbbb0000bbbb0000bbbb0000",
+                        "repo": self.repos["alice/demo-repo"],
+                    },
+                    "comments": 0,
+                    "created_at": "2026-04-08T10:00:00Z",
+                    "updated_at": "2026-04-14T10:00:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/pulls/100",
+                },
                 101: {
                     "id": 1001,
                     "number": 101,
@@ -292,6 +337,11 @@ class MockState:
         }
 
         self.pr_files = {
+            ("alice/demo-repo", 100): [
+                {"filename": "src/diff.luau", "status": "modified", "additions": 2, "deletions": 0},
+                {"filename": "assets/logo.bin", "status": "modified", "additions": 0, "deletions": 0},
+                {"filename": "assets/icon.bin", "status": "modified", "additions": 0, "deletions": 0},
+            ],
             ("alice/demo-repo", 101): [
                 {"filename": "src/app.luau", "status": "modified", "additions": 3, "deletions": 1},
                 {"filename": "src/new.luau", "status": "added", "additions": 4, "deletions": 0},
@@ -312,7 +362,24 @@ class MockState:
                 {"filename": "README.md", "status": "modified", "additions": 1, "deletions": 0},
             ],
         }
+        self.pr_files[("alice/demo-repo", 100)] += [
+            {"filename": f"data/part-{i:03}.bin", "status": "modified", "additions": 0, "deletions": 0} for i in range(1, 109)
+        ]
         self.pr_diffs = {
+            ("alice/demo-repo", 100): (
+                "diff --git a/src/diff.luau b/src/diff.luau\n"
+                "--- a/src/diff.luau\n"
+                "+++ b/src/diff.luau\n"
+                "@@ -1 +1,3 @@\n"
+                " local M = {}\n"
+                '+M.TEXT_MARK = "Binary files "\n'
+                '+M.PATCH_MARK = "GIT binary patch"\n'
+                "diff --git a/assets/logo.bin b/assets/logo.bin\n"
+                "Binary files a/assets/logo.bin and b/assets/logo.bin differ\n"
+                "diff --git a/assets/icon.bin b/assets/icon.bin\n"
+                "GIT binary patch\n"
+                "literal 1\nIcmZPo000310RR91\n\nliteral 1\nIcmZPo000310RR91\n\n"
+            ),
             ("alice/demo-repo", 101): RAW_PR_101_DIFF,
             ("alice/demo-repo", 102): (
                 "diff --git a/README.md b/README.md\n"
@@ -365,7 +432,29 @@ class MockState:
             ],
         }
 
+        # Pull request 100 has more of everything than one page holds.
+        self.pr_commits[("alice/demo-repo", 100)] = [
+            {
+                "sha": f"{i:08x}" * 5,
+                "commit": {"message": f"Commit number {i}", "author": {"name": "Bob Reviewer", "date": "2026-04-08T10:00:00Z"}},
+                "author": self.user_reviewer,
+            }
+            for i in range(1, 61)
+        ]
+
         self.pr_reviews = {
+            ("alice/demo-repo", 100): [
+                {
+                    "id": 3200 + i,
+                    "user": self.user_reviewer,
+                    "body": "",
+                    "state": "COMMENT",
+                    "dismissed": False,
+                    "comments_count": 1,
+                    "submitted_at": "2026-04-09T10:00:00Z",
+                }
+                for i in range(1, 61)
+            ],
             ("alice/demo-repo", 101): [
                 {
                     "id": 3001,
@@ -379,6 +468,22 @@ class MockState:
             ],
         }
         self.review_comments = {
+            **{
+                3200 + i: [
+                    {
+                        "id": 3300 + i,
+                        "pull_request_review_id": 3200 + i,
+                        "path": "src/diff.luau",
+                        "position": i,
+                        "original_position": i,
+                        "body": f"Inline remark {i}.",
+                        "user": self.user_reviewer,
+                        "resolver": None,
+                        "created_at": "2026-04-09T10:00:00Z",
+                    }
+                ]
+                for i in range(1, 61)
+            },
             3001: [
                 {
                     "id": 3101,
@@ -394,7 +499,45 @@ class MockState:
             ],
         }
 
+        # Every way to ask for a picture that a line-by-line search for whole images misses.
+        issue10_body = "\n\n".join(
+            [
+                f"![a[b]c]({origin}/nested.png)",
+                f"![two\nlines]({origin}/multiline.png)",
+                f'<img\nsrc="{origin}/split.png">',
+                f"![logo]\n\n[logo]: {origin}/reference.png",
+                f"!<a href=\"{origin}/joined.png\">x</a>",
+                f"- item\n  ```\n![after a list]({origin}/list.png)",
+                f"<div>\n```\n<img src=\"{origin}/html.png\">\n```\n</div>",
+                f"[a](b`c) ![span]({origin}/span.png) `",
+                f"~~~\r~~~\r![carriage return]({origin}/cr.png)",
+            ]
+        )
+        issue10_code = "\n".join(
+            [
+                "Inline `![span](as-written.png)` and:",
+                "",
+                "````md",
+                "```",
+                "![block](as-written.png)",
+                "```",
+                "````",
+                "",
+                f"![after]({origin}/fence.png)",
+            ]
+        )
+
         self.timelines = {
+            ("alice/demo-repo", 100): [
+                {
+                    "id": 4300 + i,
+                    "type": "code" if i % 5 == 0 or 50 < i <= 100 else "comment",
+                    "body": f"Remark {i}.",
+                    "user": self.user_reviewer,
+                    "created_at": "2026-04-09T10:00:00Z",
+                }
+                for i in range(1, 122)
+            ],
             ("alice/demo-repo", 101): [
                 {
                     "id": 4001,
@@ -419,6 +562,24 @@ class MockState:
                     "user": self.user_reviewer,
                     "created_at": "2026-04-15T11:43:00Z",
                 },
+            ],
+            ("alice/demo-repo", 10): [
+                {"id": 4201 + i, "type": kind, "body": body, "user": self.user_reviewer, "created_at": "2026-04-13T09:00:00Z"}
+                for i, (kind, body) in enumerate(
+                    [
+                        ("comment", issue10_code),
+                        ("review", "![](" + " " * 20000 + "unclosed"),
+                        ("comment", f"```\n```\u2028\nx\n\n![line separator]({origin}/separator.png)\n```"),
+                        ("commit_ref", f"~~~\n![note]({origin}/note.png)\n~~~"),
+                        ("comment", f"```\nx\n```\f\n```\n![form feed]({origin}/formfeed.png)"),
+                        ("comment", "Vec<String>\n\n```c\n#include <imgui.h>\n```"),
+                        # Last, as Tern loads no picture far below the window.
+                        ("comment", "<a " * 20000 + "![" * 20000),
+                        ("commit_ref", "<li>" * 20000 + "[" * 20000),
+                        ("comment", "![\n~~~\n" + "~" * 60000 + "`"),
+                        ("comment", "End of the hostile comments"),
+                    ]
+                )
             ],
             ("alice/demo-repo", 11): [
                 {
@@ -519,16 +680,68 @@ class MockState:
                     "updated_at": "2026-04-15T11:37:00Z",
                     "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/8002",
                 },
+                {
+                    "id": 7901,
+                    "run_number": 40,
+                    "workflow_id": "ci.yml",
+                    "title": "Waiting for a runner",
+                    "status": "waiting",
+                    "event": "push",
+                    "prettyref": "main",
+                    "head_branch": "main",
+                    "commit_sha": "cccc7901cccc7901cccc7901cccc7901cccc7901",
+                    "actor": self.user_alice,
+                    "duration": 0,
+                    "created_at": "2026-04-15T07:00:00Z",
+                    "updated_at": "2026-04-15T07:00:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/7901",
+                },
+                {
+                    "id": 7801,
+                    "run_number": 39,
+                    "workflow_id": "deploy.yml",
+                    "title": "Blocked by concurrency group",
+                    "status": "blocked",
+                    "event": "push",
+                    "prettyref": "main",
+                    "head_branch": "main",
+                    "commit_sha": "bbbb7801bbbb7801bbbb7801bbbb7801bbbb7801",
+                    "actor": self.user_alice,
+                    "duration": 0,
+                    "created_at": "2026-04-15T06:00:00Z",
+                    "updated_at": "2026-04-15T06:00:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/7801",
+                },
+                {
+                    "id": 7701,
+                    "run_number": 38,
+                    "workflow_id": "ci.yml",
+                    "title": "Superseded build",
+                    "status": "cancelled",
+                    "event": "push",
+                    "prettyref": "main",
+                    "head_branch": "main",
+                    "commit_sha": "aaaa7701aaaa7701aaaa7701aaaa7701aaaa7701",
+                    "actor": self.user_alice,
+                    "duration": 5_000_000_000,
+                    "created_at": "2026-04-15T05:00:00Z",
+                    "updated_at": "2026-04-15T05:00:05Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/actions/runs/7701",
+                },
             ],
         }
 
         self.run_jobs = {
+            8502: [
+                {"id": 9600 + i, "name": f"matrix-{i}", "status": "success", "runs_on": ["ubuntu-latest"], "needs": []}
+                for i in range(1, 61)
+            ],
+            7701: [
+                {"id": 9001, "name": "publish", "status": "skipped", "runs_on": ["ubuntu-latest"], "needs": []},
+            ],
             8501: [
                 {"id": 9501, "name": "deploy-staging", "status": "running", "runs_on": ["ubuntu-latest"], "needs": []},
                 {"id": 9502, "name": "smoke", "status": "waiting", "runs_on": ["ubuntu-latest"], "needs": ["deploy-staging"]},
-            ],
-            8502: [
-                {"id": 9503, "name": "build", "status": "success", "runs_on": ["ubuntu-latest"], "needs": []},
             ],
             8001: [
                 {"id": 9101, "name": "unit-tests", "status": "success", "runs_on": ["ubuntu-latest"], "needs": []},
@@ -542,7 +755,6 @@ class MockState:
         self.job_logs = {
             9501: "\x1b[32m==> Deploying staging\x1b[0m\nDEPLOY_STAGING_LOG_OK\n",
             9502: "Waiting for deploy-staging...\n",
-            9503: "Build succeeded.\n",
             9101: "\x1b[32mPASS\x1b[0m all unit tests\n",
             9201: "Lint clean.\n",
         }
@@ -561,6 +773,21 @@ class MockState:
 
         self.issues = {
             "alice/demo-repo": {
+                10: {
+                    "id": 7010,
+                    "number": 10,
+                    "title": "Hostile Markdown",
+                    "body": issue10_body,
+                    "state": "open",
+                    "user": self.user_reviewer,
+                    "assignees": [],
+                    "labels": [],
+                    "comments": 4,
+                    "created_at": "2026-04-12T08:00:00Z",
+                    "updated_at": "2026-04-13T09:05:00Z",
+                    "html_url": "https://forgejo.mock.local/alice/demo-repo/issues/10",
+                    "repository": {"full_name": "alice/demo-repo"},
+                },
                 11: {
                     "id": 7011,
                     "number": 11,
@@ -596,6 +823,32 @@ class MockState:
             },
         }
 
+    def push_to_pr_101(self):
+        """A commit, its run and a comment arrive on pull request 101."""
+        repo, sha = "alice/demo-repo", "dddd1011" * 5
+        pr = self.prs[repo][101]
+        pr["head"]["sha"] = sha
+        pr["updated_at"] = "2026-04-15T13:00:00Z"
+        pr["comments"] += 1
+        self.pr_diffs[(repo, 101)] = RAW_PR_101_DIFF.replace("local timeout = 30", "local timeout = 45")
+        self.timelines[(repo, 101)].append(
+            {
+                "id": 4199,
+                "type": "comment",
+                "body": "Raised the timeout again.",
+                "user": self.user_reviewer,
+                "created_at": "2026-04-15T13:00:00Z",
+            }
+        )
+        run = next(r for r in self.runs[repo] if r["id"] == 8001)
+        self.runs[repo].insert(0, {**run, "id": 8003, "run_number": 43, "commit_sha": sha})
+        self.run_jobs[8003] = [{"id": 9510, "name": "check-after-push", "status": "success", "runs_on": [], "needs": []}]
+
+    def edit_pr_101_comments(self):
+        """A comment is edited and a thread resolved, neither of which moves the pull request's updated_at."""
+        self.timelines[("alice/demo-repo", 101)][0]["body"] = "Looks good after a second read"
+        self.review_comments[3001][0]["resolver"] = self.user_reviewer
+
     def alloc_id(self) -> int:
         self.next_id += 1
         return self.next_id
@@ -620,6 +873,66 @@ def sort_items(items: list[dict], sort_param: str | None) -> list[dict]:
     else:
         out.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
     return out
+
+
+# Forgejo reports one status per run or job and filters on the same names.
+FORGEJO_STATUS_FILTERS = {
+    s: {s} for s in ("unknown", "waiting", "running", "success", "failure", "cancelled", "skipped", "blocked")
+}
+
+# Gitea (routers/api/v1/shared/action.go) accepts GitHub's names instead.
+GITEA_STATUS_FILTERS = {
+    "pending": {"blocked"},
+    "waiting": {"blocked"},
+    "requested": {"blocked"},
+    "action_required": {"blocked"},
+    "queued": {"waiting"},
+    "in_progress": {"running"},
+    "completed": {"success", "failure", "skipped", "cancelled"},
+    "success": {"success"},
+    "failure": {"failure"},
+    "skipped": {"skipped"},
+    "neutral": {"skipped"},
+    "cancelled": {"cancelled"},
+    "timed_out": {"cancelled"},
+}
+
+
+def gitea_status(status: str) -> dict:
+    active = {"waiting": "queued", "blocked": "pending", "running": "in_progress"}.get(status)
+    if active:
+        return {"status": active}
+    return {"status": "completed", "conclusion": status}
+
+
+def gitea_run(run: dict) -> dict:
+    return {
+        "id": run["id"],
+        "run_number": run["run_number"],
+        "display_title": run["title"],
+        "path": f"{run['workflow_id']}@refs/heads/{run['head_branch']}",
+        "event": run["event"],
+        "head_branch": run["head_branch"],
+        "head_sha": run["commit_sha"],
+        "actor": run["actor"],
+        "trigger_actor": run["actor"],
+        "created_at": run["created_at"],
+        "started_at": run["created_at"],
+        "completed_at": run["updated_at"],
+        "updated_at": run["updated_at"],
+        "html_url": run["html_url"],
+        **gitea_status(run["status"]),
+    }
+
+
+def gitea_job(job: dict) -> dict:
+    return {
+        "id": job["id"],
+        "name": job["name"],
+        "labels": job["runs_on"],
+        "runner_name": "mock-runner",
+        **gitea_status(job["status"]),
+    }
 
 
 def make_handler(state: MockState):
@@ -651,6 +964,12 @@ def make_handler(state: MockState):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_page(self, items: list, query: dict, total: int | None = None):
+            """One page, with the total of all pages unless the server is known to report another."""
+            limit = min(int(query.get("limit", 50)), 50)
+            start = (int(query.get("page", 1)) - 1) * limit
+            self._send_json(200, items[start : start + limit], {"X-Total-Count": str(len(items) if total is None else total)})
+
         def _read_body_json(self):
             clen = int(self.headers.get("Content-Length") or "0")
             if clen <= 0:
@@ -676,7 +995,13 @@ def make_handler(state: MockState):
                 with state.lock:
                     stats = {
                         "image_leak_hits": state.image_leak_hits,
+                        "refused_status_filters": state.refused_status_filters,
+                        "outdated_run_queries": state.outdated_run_queries,
                         "request_count": len(state.requests),
+                        # "GET /pulls/101" -> how often, for one repository and without the query.
+                        "hits": Counter(
+                            f"{r['method']} " + re.sub(r"^/api/v1(/repos/[^/]+/[^/]+)?", "", r["path"]) for r in state.requests
+                        ),
                         "version": state.version,
                         "token_gen": state.token_gen,
                     }
@@ -854,7 +1179,15 @@ def make_handler(state: MockState):
             repo_path = f"{unquote(m.group(1))}/{unquote(m.group(2))}"
             sub = m.group(3)
 
-            if repo_path not in state.repos:
+            with state.lock:
+                fail = state.fail_once != "" and state.fail_once in (sub, f"{sub}?page={query.get('page')}")
+                if fail:
+                    state.fail_once = ""
+            if fail:
+                self._send_json(500, {"message": "Injected failure"})
+                return
+
+            if repo_path not in state.repos or repo_path == "other/gone-repo":
                 self._send_json(404, {"message": "Repository not found"})
                 return
 
@@ -918,6 +1251,12 @@ def make_handler(state: MockState):
                         self._send_json(404, {"message": "Pull request not found"})
                         return
                     if method == "GET":
+                        if num == 101:
+                            state.pr_101_reads += 1
+                            if state.pr_101_reads == state.push_on_read:
+                                state.push_to_pr_101()
+                            if state.pr_101_reads == state.edit_on_read:
+                                state.edit_pr_101_comments()
                         self._send_json(200, copy.deepcopy(pr))
                         return
                     if method == "PATCH":
@@ -936,14 +1275,17 @@ def make_handler(state: MockState):
             if m_files and method == "GET":
                 num = int(m_files.group(1))
                 files = state.pr_files.get((repo_path, num), [])
-                self._send_json(200, files, {"X-HasMore": "false"})
+                limit = int(query.get("limit", 50))
+                start = (int(query.get("page", 1)) - 1) * limit
+                has_more = start + limit < len(files)
+                self._send_json(200, files[start : start + limit], {"X-HasMore": str(has_more).lower()})
                 return
 
             # PR commits
             m_commits = re.match(r"^/pulls/(\d+)/commits$", sub)
             if m_commits and method == "GET":
                 num = int(m_commits.group(1))
-                self._send_json(200, state.pr_commits.get((repo_path, num), []))
+                self._send_page(state.pr_commits.get((repo_path, num), []), query)
                 return
 
             # PR merge
@@ -971,7 +1313,7 @@ def make_handler(state: MockState):
                 with state.lock:
                     revs = state.pr_reviews.setdefault((repo_path, num), [])
                     if method == "GET":
-                        self._send_json(200, copy.deepcopy(revs))
+                        self._send_page(copy.deepcopy(revs), query)
                         return
                     if method == "POST":
                         rid = state.alloc_id()
@@ -1120,7 +1462,14 @@ def make_handler(state: MockState):
                 num = int(m_tl.group(1))
                 with state.lock:
                     items = copy.deepcopy(state.timelines.get((repo_path, num), []))
-                self._send_json(200, items)
+                if state.flavor == "gitea":
+                    # Gitea 28 drops inline comments after cutting the page and counts what is left of it.
+                    limit = min(int(query.get("limit", 50)), 50)
+                    start = (int(query.get("page", 1)) - 1) * limit
+                    items = [ev for ev in items[start : start + limit] if ev["type"] != "code"]
+                    self._send_json(200, items, {"X-Total-Count": str(len(items))})
+                    return
+                self._send_page([ev for ev in items if ev["type"] != "code"], query)
                 return
 
             # Issue / PR comment POST
@@ -1151,13 +1500,30 @@ def make_handler(state: MockState):
                         self._send_json(404, {"message": "Not Found"})
                         return
                     runs = copy.deepcopy(state.runs.get(repo_path, []))
-                st_f = query.get("status", "").lower()
+                gitea = state.flavor == "gitea"
+                known = GITEA_STATUS_FILTERS if gitea else FORGEJO_STATUS_FILTERS
+                st_f = set()
+                for s in raw_qs.get("status", []):
+                    if s not in known:
+                        with state.lock:
+                            state.refused_status_filters += 1
+                        word = "invalid status" if gitea else "unknown status:"
+                        self._send_json(400, {"message": f"{word} {s}"})
+                        return
+                    st_f |= known[s]
                 ev_f = query.get("event", "").lower()
-                ref_f = query.get("ref", "").lower()
+                # Each server ignores the other's name for the ref filter.
+                if gitea:
+                    ref_f = f"refs/heads/{query['branch']}".lower() if query.get("branch") else ""
+                else:
+                    ref_f = query.get("ref", "").lower()
                 sha_f = query.get("head_sha", "").lower()
+                if state.push_on_read and state.pr_101_reads >= state.push_on_read:
+                    if sha_f == "aaaa1010" * 5:
+                        state.outdated_run_queries += 1
                 out = []
                 for r in runs:
-                    if st_f and r["status"].lower() != st_f:
+                    if st_f and r["status"] not in st_f:
                         continue
                     if ev_f and r["event"].lower() != ev_f:
                         continue
@@ -1167,7 +1533,7 @@ def make_handler(state: MockState):
                             continue
                     if sha_f and r["commit_sha"].lower() != sha_f:
                         continue
-                    out.append(r)
+                    out.append(gitea_run(r) if gitea else r)
                 self._send_json(200, {"total_count": len(out), "workflow_runs": out})
                 return
 
@@ -1187,7 +1553,7 @@ def make_handler(state: MockState):
                 with state.lock:
                     for r in state.runs.get(repo_path, []):
                         if r["id"] == rid:
-                            self._send_json(200, copy.deepcopy(r))
+                            self._send_json(200, gitea_run(r) if state.flavor == "gitea" else copy.deepcopy(r))
                             return
                 self._send_json(404, {"message": "Run not found"})
                 return
@@ -1198,7 +1564,14 @@ def make_handler(state: MockState):
                 rid = int(m_rjobs.group(1))
                 with state.lock:
                     jobs = copy.deepcopy(state.run_jobs.get(rid, []))
-                self._send_json(200, {"total_count": len(jobs), "jobs": jobs})
+                if state.flavor == "gitea":
+                    limit = min(int(query.get("limit", 50)), 50)
+                    start = (int(query.get("page", 1)) - 1) * limit
+                    page = [gitea_job(j) for j in jobs[start : start + limit]]
+                    self._send_json(200, {"total_count": len(jobs), "jobs": page}, {"X-Total-Count": str(len(jobs))})
+                    return
+                # Forgejo answers with a bare array of all jobs, whatever the page.
+                self._send_json(200, jobs)
                 return
 
             # Run rerun / cancel
@@ -1301,9 +1674,15 @@ def main():
     parser.add_argument("--token-file", default=None)
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--version", default="17.0.3")
+    parser.add_argument("--flavor", choices=("forgejo", "gitea"), default="forgejo")
+    parser.add_argument("--push-on-read", type=int, default=0, help="read of pull request 101 that finds a new commit")
+    parser.add_argument(
+        "--edit-on-read", type=int, default=0, help="read of pull request 101 that finds an edited comment and a resolved thread"
+    )
+    parser.add_argument("--fail-once", default="", help="repository route whose first request gets a 500")
     args = parser.parse_args()
 
-    state = MockState(args.token, args.token_file, args.version)
+    state = MockState(args.token, args.token_file, args.version, args.flavor, args.push_on_read, args.fail_once, args.edit_on_read)
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
     state.seed(port)

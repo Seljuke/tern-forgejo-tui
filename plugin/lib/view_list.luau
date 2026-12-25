@@ -22,6 +22,12 @@ function M.actions_dot(status: string?): (string, string)
 	return "muted", "—"
 end
 
+function M.missing_notice(ui: any, key: string, text: string): any
+	return ui.node("row", { key = key, role = "forgejo.section-notice" }, {
+		ui.text({ ui.span(text, "muted") }),
+	})
+end
+
 local function pr_status_cell(pr: any): { text: string, dot: string }
 	if pr.merged == true then
 		return { text = "Merged", dot = "accent" }

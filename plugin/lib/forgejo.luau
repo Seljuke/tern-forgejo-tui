@@ -4,13 +4,16 @@
 
 local auth = require("./auth")
 local diff = require("./diff")
+local state_mod = require("./state")
 local url = require("./url")
 
 local M = {}
 
 local MAX_PAGINATION_PAGES = 5
+local PAGE_SIZE = 50
 local MAX_JOB_LOG_BYTES = 524288 -- 512 KiB rolling tail for streaming job logs
-local MAX_INLINE_REVIEW_FETCHES = 20
+local MAX_INLINE_REVIEW_FETCHES = 100
+local PARALLEL_REVIEW_FETCHES = 4
 
 export type ServerVersion = {
 	major: number,
@@ -35,14 +38,10 @@ export type Meta = {
 }
 
 local version_cache: { [string]: ServerVersion } = {}
+local gitea_status_names: { [string]: boolean } = {} -- hosts that only took Gitea's Actions status filters
 local repo_cache: { [string]: any } = {}
 
-local function trim(s: string?): string
-	if type(s) ~= "string" then
-		return ""
-	end
-	return string.match(s, "^%s*(.-)%s*$") or ""
-end
+local trim = url.trim
 
 local function non_empty(a: any, b: string): string
 	if type(a) == "string" and trim(a) ~= "" then
@@ -367,6 +366,54 @@ local function parse_pagination(headers: { [string]: string }?, page: number, li
 	return next_page, prev_page, total, total_pages
 end
 
+-- Reads a list page after page. Calls back with all items read and whether some are missing; when a page
+-- after the first fails, with both the items before it and the error.
+local function fetch_pages(
+	host: string,
+	api_path: string,
+	opts: { query: { [string]: any }?, items_key: string?, total_may_be_of_page: boolean? }?,
+	cb: ({ any }?, boolean, string?) -> ()
+)
+	local o = opts or {}
+	local query: { [string]: any } = if o.query ~= nil then table.clone(o.query) else {}
+	query.limit = PAGE_SIZE
+	local acc: { any } = {}
+	local after_empty = false
+	local function fetch_page(page: number)
+		query.page = page
+		M.request(host, "GET", api_path, { query = query }, function(data, meta, err)
+			if err ~= nil then
+				cb(if page > 1 then acc else nil, page > 1, err)
+				return
+			end
+			local list = if o.items_key ~= nil and type(data) == "table" and type(data[o.items_key]) == "table"
+				then data[o.items_key]
+				else data
+			local batch = copy_array(list)
+			table.move(batch, 1, #batch, #acc + 1, acc)
+
+			local headers = if meta ~= nil then meta.headers else nil
+			local total = tonumber(get_header(headers, "x-total-count") or "")
+			local more = url.parse_link_header(get_header(headers, "link")).next_page ~= nil
+			local empty = #batch == 0
+			if not more and total ~= nil then
+				-- Gitea cuts timeline pages before it drops inline comments from them, then sends the length of
+				-- the rest as the total: only two empty pages in a row tell the end there.
+				more = (not empty and #acc < total)
+					or (o.total_may_be_of_page == true and total == #batch and not (empty and after_empty))
+			end
+			after_empty = empty
+			-- An empty last page gets one more, so that the notice of missing items is right.
+			if more and (page < MAX_PAGINATION_PAGES or (empty and page == MAX_PAGINATION_PAGES)) then
+				fetch_page(page + 1)
+			else
+				cb(acc, more, nil)
+			end
+		end)
+	end
+	fetch_page(1)
+end
+
 -- Version & runtime capability detection
 
 function M.get_cached_version(host: string?): ServerVersion?
@@ -375,26 +422,6 @@ function M.get_cached_version(host: string?): ServerVersion?
 		return nil
 	end
 	return version_cache[canon]
-end
-
-function M.mark_actions_runs_unsupported(host: string)
-	local canon = url.canonical_host(host)
-	if canon == nil then
-		return
-	end
-	local cached = version_cache[canon]
-	if cached ~= nil then
-		cached.supports_actions_runs = false
-		cached.supports_actions_job_detail = false
-	else
-		version_cache[canon] = {
-			major = 15,
-			minor = 0,
-			raw = "legacy",
-			supports_actions_runs = false,
-			supports_actions_job_detail = false,
-		}
-	end
 end
 
 function M.get_version(host: string, cb: (ServerVersion?, string?) -> ())
@@ -553,6 +580,16 @@ local function map_pr_sort(order_by: string?, dir: string?, is_pulls_endpoint: b
 	end
 end
 
+-- Bodies are made safe once, on arrival: the views draw them on every key and refresh. Lists show none.
+local function safe_body(raw: any): string
+	return url.strip_remote_images(tostring(raw.body or ""))
+end
+
+local function with_body(item: any, raw: any): any
+	item.body = safe_body(raw)
+	return item
+end
+
 local function normalize_pr(raw: any, fallback_repo: string?): any
 	local pr_meta = if type(raw.pull_request) == "table" then raw.pull_request else nil
 	local head = if type(raw.head) == "table" then raw.head else nil
@@ -569,7 +606,6 @@ local function normalize_pr(raw: any, fallback_repo: string?): any
 		number = tonumber(raw.number) or 0,
 		repo_path = repo_path,
 		title = tostring(raw.title or ""),
-		body = tostring(raw.body or ""),
 		state = tostring(raw.state or "open"),
 		merged = merged,
 		draft = draft,
@@ -580,6 +616,7 @@ local function normalize_pr(raw: any, fallback_repo: string?): any
 		head_sha = if head ~= nil and type(head.sha) == "string" then head.sha else nil,
 		base_sha = if base ~= nil and type(base.sha) == "string" then base.sha else nil,
 		comments = tonumber(raw.comments) or 0,
+		review_comments = tonumber(raw.review_comments) or 0,
 		created_at = raw.created_at,
 		updated_at = raw.updated_at,
 		merged_at = raw.merged_at or (if pr_meta ~= nil then pr_meta.merged_at else nil),
@@ -728,7 +765,7 @@ function M.get_pr(host: string, repo_path: string, number: number, cb: (any?, st
 			cb(nil, err or "Failed to load pull request.")
 			return
 		end
-		cb(normalize_pr(data, repo_path), nil)
+		cb(with_body(normalize_pr(data, repo_path), data), nil)
 	end)
 end
 
@@ -738,26 +775,25 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 		cb(nil, rerr)
 		return
 	end
-	M.request(host, "GET", prefix .. "/pulls/" .. tostring(number) .. "/reviews", {
-		query = { limit = 50 },
-	}, function(data, _meta, err)
-		if err ~= nil then
+	fetch_pages(host, prefix .. "/pulls/" .. tostring(number) .. "/reviews", nil, function(reviews, incomplete, err)
+		if reviews == nil then
 			cb(nil, err)
 			return
 		end
-		local reviews = copy_array(data)
+		local failed = err ~= nil
 		local reviews_with_comments: { any } = {}
 		for _, r in reviews do
 			if type(r) == "table" and tonumber(r.id) ~= nil and (tonumber(r.comments_count) or 0) > 0 then
-				table.insert(reviews_with_comments, r)
 				if #reviews_with_comments >= MAX_INLINE_REVIEW_FETCHES then
+					incomplete = true
 					break
 				end
+				table.insert(reviews_with_comments, r)
 			end
 		end
 
 		if #reviews_with_comments == 0 then
-			cb({ reviews = reviews, inline_threads = {} }, nil)
+			cb({ reviews = reviews, inline_threads = {}, incomplete = incomplete, failed = failed }, nil)
 			return
 		end
 
@@ -767,6 +803,7 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 			local arr = copy_array(comments_data)
 			for _, c in arr do
 				if type(c) == "table" then
+					c.body = safe_body(c)
 					table.insert(all_comments, c)
 				end
 			end
@@ -822,24 +859,39 @@ function M.get_pr_reviews(host: string, repo_path: string, number: number, cb: (
 				return ta < tb
 			end)
 
-			cb({ reviews = reviews, inline_threads = thread_list }, nil)
+			cb({ reviews = reviews, inline_threads = thread_list, incomplete = incomplete, failed = failed }, nil)
 		end
 
-		for _, r in reviews_with_comments do
+		-- A few at a time: Tern runs at most 16 fetches at once, for all plugins together.
+		local next_review = 0
+		local function fetch_next()
+			next_review += 1
+			local r = reviews_with_comments[next_review]
+			if r == nil then
+				return
+			end
 			M.request(
 				host,
 				"GET",
 				prefix .. "/pulls/" .. tostring(number) .. "/reviews/" .. tostring(r.id) .. "/comments",
 				nil,
-				function(cdata, _cmeta, _cerr)
+				function(cdata, _cmeta, cerr)
+					if cerr ~= nil then
+						incomplete = true
+						failed = true
+					end
 					finish_one(cdata)
+					fetch_next()
 				end
 			)
+		end
+		for _ = 1, PARALLEL_REVIEW_FETCHES do
+			fetch_next()
 		end
 	end)
 end
 
-local function fetch_timeline_paginated(
+local function fetch_timeline(
 	host: string,
 	repo_path: string,
 	number: number,
@@ -850,64 +902,47 @@ local function fetch_timeline_paginated(
 		cb(nil, rerr)
 		return
 	end
-	local acc: { any } = {}
-	local function fetch_page(page: number)
-		M.request(host, "GET", prefix .. "/issues/" .. tostring(number) .. "/timeline", {
-			query = { limit = 50, page = page },
-		}, function(data, meta, err)
-			if err ~= nil then
-				if page == 1 then
-					cb(nil, err)
-				else
-					cb({ items = acc, has_more = true }, nil)
+	fetch_pages(host, prefix .. "/issues/" .. tostring(number) .. "/timeline", {
+		total_may_be_of_page = true,
+	}, function(raw_items, has_more, err)
+		if raw_items == nil then
+			cb(nil, err)
+			return
+		end
+		local acc: { any } = {}
+		for _, raw in raw_items do
+			if type(raw) == "table" then
+				local ev_type = tostring(raw.type or "comment")
+				local body = tostring(raw.body or "")
+				local is_system = (ev_type ~= "comment" and not (ev_type == "review" and trim(body) ~= ""))
+				local note, note_is_rich
+				if is_system then
+					note, note_is_rich = url.format_system_note(state_mod.format_timeline_system_event(raw), host)
 				end
-				return
+				table.insert(acc, {
+					id = tonumber(raw.id) or 0,
+					type = ev_type,
+					is_system = is_system,
+					user = raw.user,
+					body = if is_system then "" else safe_body(raw),
+					note = note,
+					note_is_rich = note_is_rich,
+					created_at = raw.created_at,
+					updated_at = raw.updated_at,
+					review_id = tonumber(raw.review_id),
+				})
 			end
-			local batch = copy_array(data)
-			for _, raw in batch do
-				if type(raw) == "table" then
-					local ev_type = tostring(raw.type or "comment")
-					local body = tostring(raw.body or "")
-					local is_system = (ev_type ~= "comment" and not (ev_type == "review" and trim(body) ~= ""))
-					table.insert(acc, {
-						id = tonumber(raw.id) or 0,
-						type = ev_type,
-						is_system = is_system,
-						user = raw.user,
-						body = body,
-						created_at = raw.created_at,
-						updated_at = raw.updated_at,
-						review_id = tonumber(raw.review_id),
-						label = raw.label,
-						assignee = raw.assignee,
-						removed_assignee = raw.removed_assignee,
-						old_title = raw.old_title,
-						new_title = raw.new_title,
-						ref_commit_sha = raw.ref_commit_sha,
-						old_ref = raw.old_ref,
-						new_ref = raw.new_ref,
-						milestone = raw.milestone,
-					})
-				end
-			end
-			local link = url.parse_link_header(get_header(if meta ~= nil then meta.headers else nil, "link"))
-			local next_page = link.next_page
-			if next_page ~= nil and page < MAX_PAGINATION_PAGES then
-				fetch_page(next_page)
-			else
-				cb({ items = acc, has_more = (next_page ~= nil) }, nil)
-			end
-		end)
-	end
-	fetch_page(1)
+		end
+		cb({ items = acc, has_more = has_more, failed = err ~= nil }, nil)
+	end)
 end
 
 function M.get_pr_timeline(host: string, repo_path: string, number: number, cb: (any?, string?) -> ())
-	fetch_timeline_paginated(host, repo_path, number, cb)
+	fetch_timeline(host, repo_path, number, cb)
 end
 
 function M.get_issue_timeline(host: string, repo_path: string, number: number, cb: (any?, string?) -> ())
-	fetch_timeline_paginated(host, repo_path, number, cb)
+	fetch_timeline(host, repo_path, number, cb)
 end
 
 function M.get_pr_diff_snapshot(
@@ -1025,21 +1060,21 @@ function M.get_pr_diff_snapshot(
 	end)
 end
 
-function M.get_pr_commits(host: string, repo_path: string, number: number, cb: ({ any }?, string?) -> ())
+function M.get_pr_commits(host: string, repo_path: string, number: number, cb: (any?, string?) -> ())
 	local prefix, rerr = repo_api_prefix(repo_path)
 	if prefix == nil then
 		cb(nil, rerr)
 		return
 	end
-	M.request(host, "GET", prefix .. "/pulls/" .. tostring(number) .. "/commits", {
-		query = { limit = 50, files = false, verification = false },
-	}, function(data, _meta, err)
-		if err ~= nil then
+	fetch_pages(host, prefix .. "/pulls/" .. tostring(number) .. "/commits", {
+		query = { files = false, verification = false },
+	}, function(raw_commits, has_more, err)
+		if raw_commits == nil then
 			cb(nil, err)
 			return
 		end
 		local out: { any } = {}
-		for _, c in copy_array(data) do
+		for _, c in raw_commits do
 			if type(c) == "table" then
 				local commit_obj = if type(c.commit) == "table" then c.commit else {}
 				local author_obj = if type(commit_obj.author) == "table" then commit_obj.author else {}
@@ -1057,7 +1092,7 @@ function M.get_pr_commits(host: string, repo_path: string, number: number, cb: (
 				})
 			end
 		end
-		cb(out, nil)
+		cb({ items = out, has_more = has_more, failed = err ~= nil }, nil)
 	end)
 end
 
@@ -1147,7 +1182,7 @@ function M.update_pr(host: string, repo_path: string, number: number, fields: { 
 			cb(nil, err)
 			return
 		end
-		cb(if type(data) == "table" then normalize_pr(data, repo_path) else data, nil)
+		cb(if type(data) == "table" then with_body(normalize_pr(data, repo_path), data) else data, nil)
 	end)
 end
 
@@ -1173,6 +1208,15 @@ end
 
 -- Forgejo Actions (v16+ /actions/runs + automatic <=v15 /actions/tasks fallback)
 
+-- Gitea reports a finished run or job as "completed" and puts the result in `conclusion`.
+local function action_status(raw: any): string
+	local status = string.lower(tostring(raw.status or ""))
+	if status == "completed" and type(raw.conclusion) == "string" then
+		return string.lower(raw.conclusion)
+	end
+	return status
+end
+
 local function normalize_action_run(raw: any, is_legacy: boolean): any
 	local dur_secs: number? = nil
 	if type(raw.duration) == "number" and raw.duration >= 0 then
@@ -1184,7 +1228,9 @@ local function normalize_action_run(raw: any, is_legacy: boolean): any
 			dur_secs = t1 - t0
 		end
 	end
-	local workflow_id = tostring(raw.workflow_id or raw.name or "")
+	-- Gitea has no workflow_id on runs; its path is "<workflow file>@<full ref>".
+	local path_file = if type(raw.path) == "string" then string.match(raw.path, "^(.-)@refs/") else nil
+	local workflow_id = tostring(raw.workflow_id or path_file or raw.name or "")
 	local title = tostring(raw.title or raw.display_title or raw.name or workflow_id)
 	local raw_ref = tostring(raw.prettyref or raw.head_branch or raw.ref or "")
 	local short_ref = string.gsub(raw_ref, "^refs/heads/", "")
@@ -1195,7 +1241,7 @@ local function normalize_action_run(raw: any, is_legacy: boolean): any
 		run_number = run_number,
 		title = title,
 		workflow_id = workflow_id,
-		status = string.lower(tostring(raw.status or "")),
+		status = action_status(raw),
 		event = tostring(raw.event or ""),
 		ref = short_ref,
 		full_ref = raw_ref,
@@ -1304,6 +1350,13 @@ function M.list_actions_tasks(
 	end)
 end
 
+-- Forgejo and Gitea name unfinished statuses differently, and each answers 400 to the other's names.
+-- Gitea does know "waiting", but leaves queued runs out of it: "blocked" is what makes it refuse the list.
+local STATUS_QUERIES: { [string]: { forgejo: { string }, gitea: { string } } } = {
+	running = { forgejo = { "running" }, gitea = { "in_progress" } },
+	waiting = { forgejo = { "waiting", "blocked" }, gitea = { "queued", "pending" } },
+}
+
 function M.list_actions_runs(
 	host: string,
 	repo_path: string,
@@ -1328,7 +1381,11 @@ function M.list_actions_runs(
 		page = page,
 		limit = limit,
 	}
-	if type(p.status) == "string" and p.status ~= "" and p.status ~= "all" then
+	local status_query = if type(p.status) == "string" then STATUS_QUERIES[p.status] else nil
+	local canon = url.canonical_host(host) or host
+	if status_query ~= nil then
+		query.status = if gitea_status_names[canon] then status_query.gitea else status_query.forgejo
+	elseif type(p.status) == "string" and p.status ~= "" and p.status ~= "all" then
 		query.status = p.status
 	end
 	if type(p.event) == "string" and p.event ~= "" and p.event ~= "all" then
@@ -1336,16 +1393,35 @@ function M.list_actions_runs(
 	end
 	local norm_ref = normalize_ref_query(p.ref)
 	if norm_ref ~= nil then
+		-- Forgejo filters by full `ref`, Gitea by `branch`; each ignores the other parameter.
 		query.ref = norm_ref
+		query.branch = string.gsub(norm_ref, "^refs/heads/", "")
 	end
 	if type(p.head_sha) == "string" and p.head_sha ~= "" then
 		query.head_sha = p.head_sha
 	end
 
-	M.request(host, "GET", prefix .. "/actions/runs", { query = query }, function(data, meta, err, status)
+	local function on_runs(data: any?, meta: Meta?, err: string?, status: number?)
+		if status == 400 and status_query ~= nil and query.status ~= status_query.gitea then
+			query.status = status_query.gitea
+			M.request(host, "GET", prefix .. "/actions/runs", { query = query }, function(d2, m2, e2, s2)
+				if e2 == nil then
+					gitea_status_names[canon] = true
+				end
+				on_runs(d2, m2, e2, s2)
+			end)
+			return
+		end
 		if status == 404 or status == 501 then
-			M.mark_actions_runs_unsupported(host)
-			M.list_actions_tasks(host, repo_path, params, cb)
+			-- Either this server has no /actions/runs or only this repository is missing: ask its version again.
+			version_cache[canon] = nil
+			M.get_version(host, function(ver, _verr)
+				if ver ~= nil and not ver.supports_actions_runs then
+					M.list_actions_tasks(host, repo_path, params, cb)
+				else
+					cb(nil, err)
+				end
+			end)
 			return
 		end
 		if err ~= nil then
@@ -1380,7 +1456,8 @@ function M.list_actions_runs(
 			total_pages = total_pages,
 			legacy_tasks = false,
 		}, nil)
-	end)
+	end
+	M.request(host, "GET", prefix .. "/actions/runs", { query = query }, on_runs)
 end
 
 function M.get_action_run(host: string, repo_path: string, run_id: number, cb: (any?, string?) -> ())
@@ -1398,22 +1475,19 @@ function M.get_action_run(host: string, repo_path: string, run_id: number, cb: (
 	end)
 end
 
-function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, cb: ({ any }?, string?) -> ())
+function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, cb: (any?, string?) -> ())
 	local prefix, rerr = repo_api_prefix(repo_path)
 	if prefix == nil then
 		cb(nil, rerr)
 		return
 	end
-	M.request(host, "GET", prefix .. "/actions/runs/" .. tostring(run_id) .. "/jobs", {
-		query = { limit = 50 },
-	}, function(data, _meta, err)
-		if err ~= nil then
+	fetch_pages(host, prefix .. "/actions/runs/" .. tostring(run_id) .. "/jobs", {
+		items_key = "jobs",
+	}, function(raw_jobs, has_more, err)
+		if raw_jobs == nil then
 			cb(nil, err)
 			return
 		end
-		local raw_jobs = if type(data) == "table" and type(data.jobs) == "table"
-			then copy_array(data.jobs)
-			else copy_array(data)
 		local out: { any } = {}
 		for idx, j in raw_jobs do
 			if type(j) == "table" then
@@ -1423,7 +1497,7 @@ function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, 
 					id = tonumber(j.id) or 0,
 					index = idx - 1,
 					name = tostring(j.name or ("job #" .. tostring(j.id or idx))),
-					status = string.lower(tostring(j.status or "")),
+					status = action_status(j),
 					runner = if #runs_on > 0 then table.concat(runs_on, ", ") else tostring(j.runner_name or ""),
 					needs = needs,
 					task_id = tonumber(j.task_id),
@@ -1431,7 +1505,7 @@ function M.get_action_run_jobs(host: string, repo_path: string, run_id: number, 
 				})
 			end
 		end
-		cb(out, nil)
+		cb({ items = out, has_more = has_more }, nil)
 	end)
 end
 
@@ -1588,7 +1662,6 @@ local function normalize_issue(raw: any, fallback_repo: string?): any
 		number = tonumber(raw.number) or 0,
 		repo_path = url.extract_repo_path(raw) or fallback_repo or "",
 		title = tostring(raw.title or ""),
-		body = tostring(raw.body or ""),
 		state = tostring(raw.state or "open"),
 		user = raw.user,
 		comments = tonumber(raw.comments) or 0,
@@ -1693,7 +1766,7 @@ function M.get_issue(host: string, repo_path: string, number: number, cb: (any?,
 			cb(nil, err or "Failed to load issue.")
 			return
 		end
-		cb(normalize_issue(data, repo_path), nil)
+		cb(with_body(normalize_issue(data, repo_path), data), nil)
 	end)
 end
 
@@ -1751,7 +1824,7 @@ function M.create_issue(
 				cb(nil, err)
 				return
 			end
-			cb(if type(data) == "table" then normalize_issue(data, repo_path) else data, nil)
+			cb(if type(data) == "table" then with_body(normalize_issue(data, repo_path), data) else data, nil)
 		end)
 	end
 
@@ -1805,7 +1878,7 @@ function M.update_issue(host: string, repo_path: string, number: number, fields:
 			cb(nil, err)
 			return
 		end
-		cb(if type(data) == "table" then normalize_issue(data, repo_path) else data, nil)
+		cb(if type(data) == "table" then with_body(normalize_issue(data, repo_path), data) else data, nil)
 	end)
 end
 

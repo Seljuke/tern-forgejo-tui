@@ -143,13 +143,19 @@ local function load_kv_recents(): { any }
 	return {}
 end
 
-local function record_kv_recent(host: string?, kind: string, path: string?)
+local function record_kv_recent(state: any, host: string?, kind: string, path: string?)
 	if auth.pin_repo() ~= nil or type(host) ~= "string" or type(path) ~= "string" or path == "" then
 		return
 	end
 	if kind ~= "project" and kind ~= "org" then
 		return
 	end
+	-- Every refresh reports its repository again: only a move to another one is news.
+	local key = host .. " " .. kind .. " " .. path
+	if state.recorded_recent == key then
+		return
+	end
+	state.recorded_recent = key
 	local list = load_kv_recents()
 	local out = { { host = host, kind = kind, path = path } }
 	for _, item in list do
@@ -160,7 +166,11 @@ local function record_kv_recent(host: string?, kind: string, path: string?)
 			end
 		end
 	end
-	pcall(tern.kv.set, "recent_contexts", tern.json.array(out))
+	state.kv_recents = out
+	local first = list[1]
+	if first == nil or first.host ~= host or first.kind ~= kind or first.path ~= path then
+		pcall(tern.kv.set, "recent_contexts", tern.json.array(out))
+	end
 end
 
 local function apply_focus(cx: any, target: string | false)
@@ -175,7 +185,8 @@ end
 local fetch_active_list: (state: any, cx: any) -> ()
 local fetch_list: (state: any, cx: any) -> ()
 local fetch_detail: (state: any, cx: any) -> ()
-local fetch_section: (state: any, cx: any, section: string) -> ()
+local fetch_section: (state: any, cx: any, section: string, load: ("full" | "tick")?) -> ()
+local fetch_waiting_sections: (state: any, cx: any, moved: boolean) -> ()
 local fetch_repo_actions: (state: any, cx: any) -> ()
 local fetch_action_section: (state: any, cx: any, section: string) -> ()
 local fetch_action_detail: (state: any, cx: any) -> ()
@@ -207,7 +218,7 @@ arm_refresh_timer = function(state: any, cx: any)
 		if state.overlay == nil and state.focused_field == nil and state.mutating == nil then
 			if state.page_mode == "pr_detail" and state.detail ~= nil then
 				if state.detail.pr.status ~= "loading" then
-					fetch_detail(state, cx)
+					fetch_section(state, cx, "pr", "tick")
 				end
 			elseif state.page_mode == "action_detail" and state.action_detail ~= nil then
 				if state.action_detail.run.status ~= "loading" then
@@ -459,16 +470,21 @@ fetch_list = function(state: any, cx: any)
 			end
 
 			if state.context.kind == "project" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "project", state.context.path)
+				record_kv_recent(state, profile.host, "project", state.context.path)
 			elseif state.context.kind == "org" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "org", state.context.path)
+				record_kv_recent(state, profile.host, "org", state.context.path)
 			end
 			cx:render()
 		end
 	)
 end
 
-fetch_section = function(state: any, cx: any, section: string)
+local FULL_RELOAD_TICKS = 5
+
+-- The section each tab of a pull request reads, all about its head commit.
+local TAB_SECTIONS = { changes = "diff_snapshot", commits = "commits", actions = "runs" }
+
+fetch_section = function(state: any, cx: any, section: string, load: ("full" | "tick")?)
 	local d = state.detail
 	if d == nil then
 		return
@@ -479,6 +495,15 @@ fetch_section = function(state: any, cx: any, section: string)
 			d[section].status = "error"
 			d[section].error = perr
 		end
+		cx:render()
+		return
+	end
+
+	if d.pr.refreshing and (section == "diff_snapshot" or section == "commits" or section == "runs") then
+		if d[section].data == nil then
+			d[section].status = "loading"
+		end
+		d[section].waiting_for_pr = true
 		cx:render()
 		return
 	end
@@ -504,10 +529,13 @@ fetch_section = function(state: any, cx: any, section: string)
 			end
 			d.pr.refreshing = false
 			state.auth_source = auth.cached_source(profile.host)
+			local previous = d.pr.data
 			if err ~= nil or type(data) ~= "table" then
 				if d.pr.data == nil then
 					d.pr.status = "error"
 					d.pr.error = err or "Failed to load pull request."
+				else
+					fetch_waiting_sections(state, cx, false)
 				end
 				cx:render()
 				return
@@ -515,19 +543,40 @@ fetch_section = function(state: any, cx: any, section: string)
 			d.pr.status = "ok"
 			d.pr.data = data
 			d.pr.error = nil
-			record_kv_recent(profile.host, "project", repo_path)
+			record_kv_recent(state, profile.host, "project", repo_path)
 			fetch_repo_meta(state, cx, repo_path)
 			if type(data.head_sha) == "string" and data.head_sha ~= "" then
 				fetch_section(state, cx, "commit_status")
 			end
-			if d.diff_snapshot.waiting_for_pr then
-				d.diff_snapshot.waiting_for_pr = false
-				fetch_section(state, cx, "diff_snapshot")
+			local moved = previous ~= nil
+				and (previous.head_sha ~= data.head_sha or previous.base_sha ~= data.base_sha)
+			-- New comments, reviews and events move updated_at, though only to the second. Edited comments and
+			-- resolved threads move nothing, hence a full reload every few ticks.
+			local stamp = table.concat({
+				tostring(data.updated_at),
+				tostring(data.head_sha),
+				tostring(data.comments),
+				tostring(data.review_comments),
+			}, " ")
+			if load == "tick" then
+				d.ticks += 1
+				if d.ticks % FULL_RELOAD_TICKS == 0 then
+					d.loaded_stamp = nil
+				end
+				-- Runs progress without touching the pull request.
+				if d.tab == "actions" or (d.reload_needed and TAB_SECTIONS[d.tab] ~= nil) then
+					d[TAB_SECTIONS[d.tab]].waiting_for_pr = true
+				end
+				if d.reload_needed or stamp ~= d.loaded_stamp then
+					d.reload_needed = false
+					fetch_section(state, cx, "reviews")
+					fetch_section(state, cx, "timeline")
+				end
 			end
-			if d.runs.waiting_for_pr then
-				d.runs.waiting_for_pr = false
-				fetch_section(state, cx, "runs")
+			if load ~= nil then
+				d.loaded_stamp = stamp
 			end
+			fetch_waiting_sections(state, cx, moved)
 			cx:render()
 		end)
 	elseif section == "reviews" then
@@ -537,6 +586,9 @@ fetch_section = function(state: any, cx: any, section: string)
 				return
 			end
 			d.reviews.refreshing = false
+			if err ~= nil or data.failed then
+				d.reload_needed = true
+			end
 			if err ~= nil then
 				if d.reviews.data == nil then
 					d.reviews.status = "error"
@@ -555,6 +607,9 @@ fetch_section = function(state: any, cx: any, section: string)
 				return
 			end
 			d.timeline.refreshing = false
+			if err ~= nil or data.failed then
+				d.reload_needed = true
+			end
 			if err ~= nil then
 				if d.timeline.data == nil then
 					d.timeline.status = "error"
@@ -591,10 +646,14 @@ fetch_section = function(state: any, cx: any, section: string)
 	elseif section == "diff_snapshot" then
 		local head_sha = if d.pr.data ~= nil then d.pr.data.head_sha else nil
 		local base_sha = if d.pr.data ~= nil then d.pr.data.base_sha else nil
-		if (type(head_sha) ~= "string" or head_sha == "") and d.pr.status == "loading" then
-			d.diff_snapshot.status = "loading"
-			d.diff_snapshot.waiting_for_pr = true
-			cx:render()
+		local loaded = d.diff_snapshot.data
+		if
+			loaded ~= nil
+			and loaded.can_inline_comment
+			and not loaded.truncated
+			and loaded.head_sha == head_sha
+			and loaded.base_sha == base_sha
+		then
 			return
 		end
 		begin_load(d.diff_snapshot)
@@ -604,6 +663,7 @@ fetch_section = function(state: any, cx: any, section: string)
 			end
 			d.diff_snapshot.refreshing = false
 			if err ~= nil or data == nil then
+				d.reload_needed = true
 				if d.diff_snapshot.data == nil then
 					d.diff_snapshot.status = "error"
 					d.diff_snapshot.error = err or "Failed to load diff."
@@ -625,11 +685,14 @@ fetch_section = function(state: any, cx: any, section: string)
 		end)
 	elseif section == "commits" then
 		begin_load(d.commits)
-		forgejo.get_pr_commits(profile.host, repo_path, num, function(items, err)
+		forgejo.get_pr_commits(profile.host, repo_path, num, function(data, err)
 			if not is_current(state, profile.host, nil, req_id, "commits", "pr") then
 				return
 			end
 			d.commits.refreshing = false
+			if err ~= nil or data.failed then
+				d.reload_needed = true
+			end
 			if err ~= nil then
 				if d.commits.data == nil then
 					d.commits.status = "error"
@@ -637,18 +700,12 @@ fetch_section = function(state: any, cx: any, section: string)
 				end
 			else
 				d.commits.status = "ok"
-				d.commits.data = { items = items or {} }
+				d.commits.data = data
 			end
 			cx:render()
 		end)
 	elseif section == "runs" then
 		local head_sha = if d.pr.data ~= nil then d.pr.data.head_sha else nil
-		if (type(head_sha) ~= "string" or head_sha == "") and d.pr.status == "loading" then
-			d.runs.status = "loading"
-			d.runs.waiting_for_pr = true
-			cx:render()
-			return
-		end
 		begin_load(d.runs)
 		forgejo.list_actions_runs(profile.host, repo_path, { head_sha = head_sha, page = 1, limit = 25 }, function(res, err)
 			if not is_current(state, profile.host, nil, req_id, "runs", "pr") then
@@ -698,17 +755,17 @@ fetch_section = function(state: any, cx: any, section: string)
 		end
 		d.jobs.status = "loading"
 		d.jobs.error = nil
-		forgejo.get_action_run_jobs(profile.host, repo_path, d.selected_run_id, function(items, err)
+		forgejo.get_action_run_jobs(profile.host, repo_path, d.selected_run_id, function(data, err)
 			if not is_current(state, profile.host, nil, req_id, "jobs", "pr") then
 				return
 			end
-			if err ~= nil then
+			if err ~= nil or data == nil then
 				d.jobs.status = "error"
 				d.jobs.error = err
 			else
-				local list = items or {}
+				local list = data.items
 				d.jobs.status = "ok"
-				d.jobs.data = { items = list }
+				d.jobs.data = data
 				local found = false
 				if d.selected_job_id ~= nil then
 					for _, j in list do
@@ -727,6 +784,21 @@ fetch_section = function(state: any, cx: any, section: string)
 	end
 end
 
+-- Runs once the pull request is known. After a push (`moved`) the open tab reloads and the others are emptied,
+-- to load again when opened.
+fetch_waiting_sections = function(state: any, cx: any, moved: boolean)
+	local d = state.detail
+	for tab, section in TAB_SECTIONS do
+		if d[section].waiting_for_pr or (moved and d.tab == tab) then
+			d[section].waiting_for_pr = false
+			fetch_section(state, cx, section)
+		elseif moved then
+			d[section] = state_mod.new_section()
+			state.section_req_ids[section] = state_mod.next_req_id(state)
+		end
+	end
+end
+
 fetch_detail = function(state: any, cx: any)
 	local d = state.detail
 	if d == nil then
@@ -740,15 +812,12 @@ fetch_detail = function(state: any, cx: any)
 		return
 	end
 	state.detail_req_id = state_mod.next_req_id(state)
-	fetch_section(state, cx, "pr")
+	d.reload_needed = false
+	fetch_section(state, cx, "pr", "full")
 	fetch_section(state, cx, "reviews")
 	fetch_section(state, cx, "timeline")
-	if d.tab == "changes" then
-		fetch_section(state, cx, "diff_snapshot")
-	elseif d.tab == "commits" then
-		fetch_section(state, cx, "commits")
-	elseif d.tab == "actions" then
-		fetch_section(state, cx, "runs")
+	if TAB_SECTIONS[d.tab] ~= nil then
+		fetch_section(state, cx, TAB_SECTIONS[d.tab])
 	end
 	cx:render()
 end
@@ -833,7 +902,7 @@ fetch_repo_actions = function(state: any, cx: any)
 			if not found then
 				ra.selected_id = if #ra.items > 0 then ra.items[1].id else nil
 			end
-			record_kv_recent(profile.host, "project", repo_path)
+			record_kv_recent(state, profile.host, "project", repo_path)
 			cx:render()
 		end
 	)
@@ -883,17 +952,17 @@ fetch_action_section = function(state: any, cx: any, section: string)
 			ad.run.status = "ok"
 			ad.run.data = data
 			ad.run.error = nil
-			record_kv_recent(profile.host, "project", ad.repo_path)
+			record_kv_recent(state, profile.host, "project", ad.repo_path)
 			cx:render()
 		end)
 	elseif section == "jobs" then
 		begin_load(ad.jobs)
-		forgejo.get_action_run_jobs(profile.host, ad.repo_path, ad.run_id, function(items, err)
+		forgejo.get_action_run_jobs(profile.host, ad.repo_path, ad.run_id, function(data, err)
 			if not is_current(state, profile.host, nil, req_id, "jobs", "action") then
 				return
 			end
 			ad.jobs.refreshing = false
-			if err ~= nil or items == nil then
+			if err ~= nil or data == nil then
 				if ad.jobs.data == nil then
 					ad.jobs.status = "error"
 					ad.jobs.error = err or "Failed to load jobs."
@@ -902,7 +971,8 @@ fetch_action_section = function(state: any, cx: any, section: string)
 				return
 			end
 			ad.jobs.status = "ok"
-			ad.jobs.data = { items = items }
+			local items = data.items
+			ad.jobs.data = data
 
 			local auto_open_job = nil
 			if ad.pending_job_index ~= nil then
@@ -1040,9 +1110,9 @@ fetch_issues = function(state: any, cx: any)
 				iss.selected_key = if #iss.items > 0 then state_mod.issue_key(iss.items[1]) else nil
 			end
 			if state.context.kind == "project" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "project", state.context.path)
+				record_kv_recent(state, profile.host, "project", state.context.path)
 			elseif state.context.kind == "org" and type(state.context.path) == "string" then
-				record_kv_recent(profile.host, "org", state.context.path)
+				record_kv_recent(state, profile.host, "org", state.context.path)
 			end
 			cx:render()
 		end
@@ -1093,7 +1163,7 @@ fetch_issue_section = function(state: any, cx: any, section: string)
 			idet.issue.status = "ok"
 			idet.issue.data = data
 			idet.issue.error = nil
-			record_kv_recent(profile.host, "project", idet.repo_path)
+			record_kv_recent(state, profile.host, "project", idet.repo_path)
 			cx:render()
 		end)
 	elseif section == "timeline" then
@@ -2091,6 +2161,14 @@ tern.block.define("forgejo", {
 		}
 	end,
 
+	unmount = function(state)
+		-- After a reload the pane may already belong to its next instance.
+		local entry = running[state.pane]
+		if entry ~= nil and entry.state == state then
+			retire(state.pane)
+		end
+	end,
+
 	title = function(state)
 		if state.page_mode == "pr_detail" and state.detail ~= nil then
 			local d = state.detail
@@ -2098,10 +2176,7 @@ tern.block.define("forgejo", {
 				return "#" .. tostring(d.number) .. " · Error"
 			elseif d.pr.status == "ok" and type(d.pr.data) == "table" then
 				local full = "#" .. tostring(d.number) .. " · " .. tostring(d.pr.data.title or "")
-				if #full > 48 then
-					return string.sub(full, 1, 47) .. "…"
-				end
-				return full
+				return url.truncate(full, 48)
 			end
 			return "#" .. tostring(d.number) .. " · Loading…"
 		elseif state.page_mode == "action_detail" and state.action_detail ~= nil then
@@ -2118,10 +2193,7 @@ tern.block.define("forgejo", {
 				return "#" .. tostring(idet.number) .. " · Error"
 			elseif idet.issue.status == "ok" and type(idet.issue.data) == "table" then
 				local full = "#" .. tostring(idet.number) .. " · " .. tostring(idet.issue.data.title or "")
-				if #full > 48 then
-					return string.sub(full, 1, 47) .. "…"
-				end
-				return full
+				return url.truncate(full, 48)
 			end
 			return "#" .. tostring(idet.number) .. " · Loading…"
 		end

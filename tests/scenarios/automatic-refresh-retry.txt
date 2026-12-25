@@ -1,0 +1,11 @@
+# Inline comments that failed to load are asked for again by the next automatic refresh, once.
+# mock: --fail-once /pulls/101/reviews/3001/comments
+# stats: .hits["GET /pulls/101/reviews/3001/comments"] == 3
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+dblclick "[data-key='alice/demo-repo#101']"
+plugins expect "Approve"
+wait 245000

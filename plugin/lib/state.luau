@@ -135,12 +135,7 @@ export type Intent = {
 	toast: { level: "success" | "info" | "error", text: string, sub: string? }?,
 }
 
-local function trim(s: string?): string
-	if type(s) ~= "string" then
-		return ""
-	end
-	return string.match(s, "^%s*(.-)%s*$") or ""
-end
+local trim = url.trim
 
 function M.new_field(initial_text: string?): TextField
 	local t = initial_text or ""
@@ -523,6 +518,9 @@ function M.new_detail(host: string, repo_path: string, number: number, tab: stri
 		commits = M.new_section(),
 		runs = M.new_section(),
 		jobs = M.new_section(),
+		loaded_stamp = nil,
+		ticks = 0,
+		reload_needed = false,
 		selected_file_key = nil,
 		selected_commit_sha = nil,
 		selected_run_id = nil,
@@ -682,6 +680,7 @@ function M.new_state(pane: number, cwd: string?, host: string?, prefs: { [string
 		overlay = nil,
 
 		kv_recents = {},
+		recorded_recent = nil,
 	}
 end
 

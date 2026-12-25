@@ -24,9 +24,11 @@ plugin/
     view_overlays.luau      # TSP view: modal dialogs & drawers
 scripts/
   test-e2e.sh               # Isolated sandboxed desktop Tern E2E suite
+  test-headless.sh          # Headless scenarios (tern plugin test) against the mock server
   test-docker.sh            # Ephemeral real Forgejo Docker smoke script
 tests/
-  mock_forgejo.py           # Stdlib Python loopback mock Forgejo REST v1 server
+  mock_forgejo.py           # Stdlib Python loopback mock Forgejo REST v1 server (--flavor gitea for Gitea's Actions API)
+  scenarios/*.txt           # Headless scenarios; a "# mock: ..." line passes arguments to the mock
 ```
 
 ### Module Boundaries
@@ -39,7 +41,7 @@ tests/
 - **Trusted host registry (`plugin/lib/auth.luau`):** Validate every host against configured HTTPS hosts (`hosts.json`, `TERN_FORGEJO_HOST` + token env, `tea` config, or loopback-only `TERN_FORGEJO_MOCK_*` triple) before resolving credentials or calling `tern.fetch`. Never trust arbitrary hosts from clicked links, saved pane state, git remotes, or launch args.
 - **Host-gated link routing (`plugin/window.luau`):** Only route URLs whose hostname matches a configured Forgejo host. Never hijack GitHub, GitLab, or unknown host URLs.
 - **RAM-only credentials:** Never store inline `"token"` fields from `hosts.json`, never persist tokens to `tern.kv` or `save()`, and never log tokens, `Authorization` headers, or `token_cmd`/keychain output.
-- **Untrusted Markdown:** Always pass PR/Issue descriptions, comments, and inline review comments through `url.strip_remote_images(...)` and render with `tern.ui.md(text, { run = false })`.
+- **Untrusted Markdown:** Always pass PR/Issue descriptions, comments, and inline review comments through `url.strip_remote_images(...)` when they arrive in `forgejo.luau` (views get safe text and never sanitize) and render with `tern.ui.md(text, { run = false })`.
 - **401 & write safety:** Replay at most once on 401 only when forced refresh returns a **different** token AND (`method == "GET"` or `allow_401_retry == true`). Never auto-retry writes (`POST /merge`, `POST /reviews`, `PATCH /pulls`, `POST /issues`, etc.) on 401, 405, 409, 422, or timeouts.
 - **Repo pin guard:** Preserve `TERN_FORGEJO_PIN_REPO` enforcement in `auth.luau` and `forgejo.luau`.
 
@@ -63,6 +65,7 @@ tests/
 Run from the repository root:
 
 ```sh
+bash scripts/test-headless.sh
 bash scripts/test-e2e.sh
 bash scripts/test-docker.sh
 ```

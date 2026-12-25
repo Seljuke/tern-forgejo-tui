@@ -1,0 +1,21 @@
+# The switcher lists the repository just visited first, not the recents known when the block opened.
+size 1280 1400
+ready
+palette "New Forgejo"
+key Enter
+plugins expect "Add streaming log support"
+key g
+type "platform-api"
+wait 600
+key Enter
+plugins expect "Cross-project API gateway update"
+key g
+wait 600
+expect-node "[data-id^='layer.switcher'] .sf-item ~ .sf-item ~ .sf-item ~ .sf-item"
+wait 300
+key Down
+key Enter
+wait 600
+key Tab
+key Tab
+expect-node "[data-id='main.issue_table']:not(:has([data-key='alice/demo-repo#11'])) [data-key='other/platform-api#21']"
